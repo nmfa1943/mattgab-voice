@@ -281,7 +281,8 @@ test('3b "anything else?" on a prospect call becomes the missing intake question
 test('3c not for residents, message calls, office handoffs, or replies that already ask something', () => {
   const base = (u) => ({ property: NMF, conversation: [{ role: 'system', content: 'x' }, { role: 'user', content: u }] });
   const close = 'Looking forward to meeting you. Reach out anytime by call or text.';
-  assert.equal(api.commitAssistantReply(base('No, I live there. I want to transfer to a two bedroom.'), close, { property: NMF }), close);
+  // D-20261130-03: a resident gets no intake question AND the resident goodbye (deliberate policy change).
+  assert.equal(api.commitAssistantReply(base('No, I live there. I want to transfer to a two bedroom.'), close, { property: NMF }), 'Thank you for calling. Have a good day. Goodbye.');
   const handoff = base('How much is a two bedroom?'); handoff.conversation.push({ role: 'assistant', content: 'You can reach our office at six oh two, nine nine seven, two nine two eight, extension one.' }, { role: 'user', content: 'ok thanks' });
   assert.equal(api.commitAssistantReply(handoff, close, { property: NMF }), close);
   const msg = base('How much is a two bedroom?'); msg.loopGuard = { messageFlow: true };

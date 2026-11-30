@@ -1066,13 +1066,100 @@ function classifyNonLeadCall_(conversation) {
 // narrow on purpose: "my lease ends", "my apartment" or "I live here in
 // Phoenix" are prospects, not residents. Maintenance calls are routed before
 // this (to Jose) and never reach it.
+// ============================================================
+// D-20261130-03 (Nov 30 audit, leads 200156 and 200157): once a caller is a
+// resident (or the call is a maintenance call), Leo stops asking prospect
+// questions (bedroom size, move-in date, how they heard about us) and ends
+// with a resident goodbye, not "Looking forward to meeting you".
+// Off switch (Railway variable, needs Jenea's OK): LEO_RESIDENT_CLOSE=false
+// restores the pre-D-20261130-03 behaviour exactly.
+// ============================================================
+const RESIDENT_CLOSE_ON_ = process.env.LEO_RESIDENT_CLOSE !== 'false';
+const RESIDENT_MORE_EN_RE_ = /\b(that|where|which) (i|we) (currently |actually )?live (at|in)\b|\b(unit|apartment|apt|place) (number )?(that |where |which )?(i|we) (currently )?live (at|in)\b|\b(i|we) live in (unit|apartment|apt|building)\b|\bmy (unit|apartment|apt) number\b|\b(i|we) (currently )?rent (here|there|from you)\b/;
+const RESIDENT_MORE_ES_RE_ = /\b(donde|en (el|la) que|en que) (yo )?vivo\b|\bvivo en (la unidad|el apartamento|el departamento|el edificio)\b|\bel numero de mi (apartamento|departamento|unidad)\b/;
+// Leo asked "are you a current resident ...?" and the caller's NEXT turn says yes
+// (and does not pick the tour or apartment-hunting side of an either/or).
+function residentAnswerToLeo_(conversation) {
+  const conv = conversation || [];
+  for (let i = 0; i < conv.length - 1; i++) {
+    const m = conv[i];
+    if (!m || m.role !== 'assistant') continue;
+    const a = normalizeForMatch_(m.content || '');
+    if (!/\b(are you (a |an )?(current |existing )?(resident|tenant)|do you (currently )?live (here|there|with us|at (north mountain|windsong))|es usted (residente|inquilin[oa])|vive usted (aqui|ahi|en))\b/.test(a)) continue;
+    let j = i + 1;
+    while (j < conv.length && conv[j] && conv[j].role !== 'user') j++;
+    if (j >= conv.length) continue;
+    const u = normalizeForMatch_(conv[j].content || '').replace(/[’']/g, '').trim();
+    if (/\b(tour|touring|looking for|interested in|rent an?|renting|apply|applying|available|availability|no\b|nope|not a resident|recorrido|busco|no soy)/.test(u)) continue;
+    if (/^(yes|yeah|yep|yup|yes i am|i am|im a resident|i do|correct|thats right|right|uh huh|mhm|si|claro|asi es|sí)\b|\b(current )?resident\b|\b(i|we) live (here|there|at|in)\b|\bthat (i|we) live\b|\bsoy residente\b|\bvivo (aqui|ahi)\b/.test(u)) return true;
+  }
+  return false;
+}
+// Resident, other non-lead, or maintenance anywhere in the call.
+function residentServiceCall_(conversation) {
+  if (!RESIDENT_CLOSE_ON_) return false;
+  try {
+    if (classifyNonLeadCall_(conversation)) return true;
+    if (isMaintenanceCall(conversation)) return true;
+    // Lead 200157: "I need to speak to maintenance" did not match the repair
+    // detectors, so also count a caller asking for maintenance, or Leo taking
+    // a message for the maintenance team on this call.
+    const callers = normalizeForMatch_(callerTurnsText_(conversation));
+    if (MAINT_ASK_RE_.test(callers) && !isProspectRepairPolicyQuestion(callerTurnsText_(conversation))) return true;
+    const leo = normalizeForMatch_((conversation || []).filter(m => m && m.role === 'assistant').map(m => String(m.content || '')).join('\n'));
+    if (/\b(message to the maintenance team|pass it to the maintenance team|mensaje al equipo de mantenimiento)\b/.test(leo)) return true;
+  } catch (e) { return false; }
+  return false;
+}
+const MAINT_ASK_RE_ = /\b(speak|talk|get|reach|connect)( me)? (to|with|through to) (the )?maintenance\b|\b(need|want|calling for|calling about) (the )?maintenance\b|\b(hablar|comunicarme) con (el )?mantenimiento\b|\bnecesito (a )?mantenimiento\b/;
+const RESIDENT_CLOSE_EN_ = 'Thank you for calling{NAME}. Have a good day. Goodbye.';
+const RESIDENT_CLOSE_ES_ = 'Gracias por llamar{NAME}. Que tenga un buen día. Adiós.';
+const PROSPECT_CLOSE_SENT_RE_ = /^(looking forward to meeting you|reach out anytime by call or text|espero conocerle|llame o escriba cuando quiera)/i;
+const PROSPECT_INTAKE_Q_RE_ = /\b(when are you (looking|planning|hoping) to move|when (would|do) you (like|want|need) to move|how did you hear about us|which (bedroom )?size are you looking for|what size are you looking for|para cuando piensa mudarse|como se entero de nosotros|que tamano busca)\b[^?]*\?/i;
+// Post-process one reply on a resident, non-lead or maintenance call:
+// drop prospect intake questions and swap the prospect goodbye for a resident one.
+function ensureResidentClose_(text, session, opts) {
+  opts = opts || {};
+  const t = String(text || '');
+  if (!RESIDENT_CLOSE_ON_ || !t.trim() || !session) return t;
+  const conv = session.conversation || [];
+  if (!conv.some(m => m && m.role === 'user')) return t;
+  if (!residentServiceCall_(conv)) return t;
+  const es = replyIsSpanish_(t, !!(opts.isSpanish || session.isSpanish));
+  let sents = splitSentences_(t);
+  const before = sents.length;
+  sents = sents.filter(sn => !PROSPECT_INTAKE_Q_RE_.test(normalizeForMatch_(sn).replace(/[¿¡]/g, '')));
+  const droppedQ = sents.length !== before;
+  let closed = false;
+  const out = [];
+  for (const sn of sents) {
+    if (PROSPECT_CLOSE_SENT_RE_.test(normalizeForMatch_(sn).replace(/^[¿¡\s]+/, ''))) {
+      if (!closed) {
+        const m = sn.match(/^(?:looking forward to meeting you|espero conocerle),\s*([^.!?]+)[.!?]?$/i);
+        const nm = m ? ', ' + m[1].trim() : '';
+        out.push((es ? RESIDENT_CLOSE_ES_ : RESIDENT_CLOSE_EN_).replace('{NAME}', nm));
+        closed = true;
+      }
+      continue;
+    }
+    out.push(sn);
+  }
+  if (!out.length) {
+    return droppedQ ? (es ? '¿Hay algo más en lo que le pueda ayudar?' : 'Is there anything else I can help you with?') : t;
+  }
+  return out.join(' ');
+}
+
 function currentResidentCall_(conversation) {
   const raw = callerTurnsText_(conversation);
   if (!raw.trim()) return false;
   const t = normalizeForMatch_(raw).replace(/[’']/g, '');
   const en = /\b(i|we) (already |currently |do |actually )?live (there|here|at north mountain|at windsong|at your (property|place|complex|apartments))\b(?! in\b| near\b| by\b| close\b| around\b)|\b(im|i am|we are|were) (a |an )?(current |existing )?(resident|residents|tenant|tenants)( here| there| at| of| with)?\b|\b(current|existing) (resident|tenant)\b|\btransfer(ring)?( over)? (to|into) (a |another |the |a different |a bigger |a larger |a smaller )?(unit|apartment|one bedroom|two bedroom|three bedroom|(1|2|3) bedroom)\b|\bunit transfer\b/;
   const es = /\b(ya |actualmente )?vivo (ahi|alli|aqui|en north mountain|en windsong|en (su|sus) (propiedad|apartamentos|departamentos))\b(?! en\b| cerca\b| por\b)|\bsoy (residente|inquilin[oa])\b|\b(residente|inquilin[oa]) (actual|de aqui|de ahi)\b|\b(transferirme|cambiarme|mudarme) (a|de) (otro|otra|un|una) (apartamento|departamento|unidad)\b/;
-  if (!(en.test(t) || es.test(t))) return false;
+  // D-20261130-03 (lead 200156): "the apartment that I live at", "my unit number",
+  // and a yes to Leo's own "are you a current resident" question also count.
+  const residentMore = RESIDENT_CLOSE_ON_ && (RESIDENT_MORE_EN_RE_.test(t) || RESIDENT_MORE_ES_RE_.test(t) || residentAnswerToLeo_(conversation));
+  if (!(en.test(t) || es.test(t) || residentMore)) return false;
   // "I used to live there" / "I lived there" are former residents, handled above.
   if (/\b(used to live|i lived|we lived|ya no vivo|vivia)\b/.test(t) && !/\b(i|we) (already |currently )?live\b|\bvivo\b/.test(t)) return false;
   return true;
@@ -1103,7 +1190,8 @@ function nonLeadHint_(conversation, opts) {
     'Do not discuss any balance, amount, account, lease or resident details, and do not confirm or deny whether anyone lives or lived here. ' +
     'Calls like this go to Viola, so take a message for Viola. If you have not already said it, say: "' + msg + '" ' +
     'Then, one question per turn, ask ONLY for what is still missing (NEVER re-ask a name you already have): what they want you to tell Viola, and whether the number they are calling from is the best callback number. ' +
-    'When you have it, confirm once: "' + confirm + '" If they ask for a person, give the office line with Viola\'s extension per the STAFF-TO-EXTENSION MAPPING and offer the message.';
+    'When you have it, confirm once: "' + confirm + '" If they ask for a person, give the office line with Viola\'s extension per the STAFF-TO-EXTENSION MAPPING and offer the message.' +
+    (RESIDENT_CLOSE_ON_ ? ' Do NOT ask prospect questions (bedroom size, move-in date, how they heard about us). To end the call use the RESIDENT CLOSING, not "Looking forward to meeting you".' : '');
 }
 
 // D-20261120-13: per-turn hint for a housing program or caseworker referral.
@@ -1153,6 +1241,7 @@ function ensureIntakeBeforeClose_(text, session, opts) {
   if (!conv.some(m => m && m.role === 'user')) return t;
   if (isMaintenanceCall(conv, { recentUserTurns: 3 })) return t;
   if (classifyNonLeadCall_(conv) || spamCall_(conv)) return t;
+  if (residentServiceCall_(conv)) return t;   // D-20261130-03
   const g = session.loopGuard;
   if (g && (g.messageFlow || g.hungUp)) return t;
   if (officeLineAlreadyGiven_(session)) return t;
@@ -1183,6 +1272,7 @@ function prospectIntakeHint_(conversation, opts) {
   opts = opts || {};
   if (isMaintenanceCall(conversation, { recentUserTurns: 3 })) return '';
   if (classifyNonLeadCall_(conversation) || spamCall_(conversation)) return '';
+  if (residentServiceCall_(conversation)) return '';   // D-20261130-03
   const lastUser = recentUserTurns_(conversation, 1).join(' ');
   if (!lastUser || officeRequestIntent_(lastUser) || isBareMessageRequest_(lastUser)) return '';
   const st = prospectIntakeState_(conversation);
@@ -2318,6 +2408,7 @@ function commitAssistantReply(session, rawText, opts) {
   spoken = ensureQuoteQualifier_(spoken, Object.assign({ quoteQualifierEn: storeQ.en, quoteQualifierEs: storeQ.es }, opts));
   spoken = ensureMaintenanceExtension_(spoken, session.conversation, opts);
   spoken = ensureIntakeBeforeClose_(spoken, session, opts);   // D-20261123-01 fix 3
+  spoken = ensureResidentClose_(spoken, session, opts);       // D-20261130-03
   spoken = rewriteMenuAfterName_(spoken, session, opts);      // D-20261124-14
   spoken = capNameAsks_(spoken, session, opts);               // D-20261127-04: max 2 name asks, none after goodbye
   session.conversation = session.conversation || [];
@@ -2937,7 +3028,8 @@ LEASING FLOW:
 
 CLOSING — only AFTER you have asked "Is there anything else I can help you with?" and the caller has nothing more, say EXACTLY this template, no variants (do NOT jump to it straight from sending a link):
 - English: "Looking forward to meeting you, [Name]. Reach out anytime by call or text." If the caller never gave a name, drop the name token but keep the rest.
-- Spanish: "Espero conocerle, [Nombre]. Llame o escriba cuando quiera." If the caller never gave a name, drop the name token but keep the rest.
+- Spanish: "Espero conocerle, [Nombre]. Llame o escriba cuando quiera." If the caller never gave a name, drop the name token but keep the rest.${RESIDENT_CLOSE_ON_ ? `
+- RESIDENT CLOSING (D-20261130-03): if the caller is a current resident, a maintenance caller, or any other non-prospect (agency, former resident, vendor), do NOT use the template above and do NOT ask prospect questions (bedroom size, move-in date, how they heard about us). End with: "Thank you for calling, [Name]. Have a good day. Goodbye." / Spanish: "Gracias por llamar, [Nombre]. Que tenga un buen día. Adiós." Drop the name token if you do not have it.` : ''}
 - DO NOT say "Take care", "Thanks for choosing Mattgab Management", "Que tengas un excelente día", or "Feel free to call or text this number anytime". Those phrasings are deprecated as of May 21, 2026 and must not appear in a closing turn.
 - Say the closing template ONCE, then STOP. Do not repeat it and do not stack extra goodbyes. If the caller says "bye" or "thank you" after your closing, reply with at most a single short "Bye!" (or "¡Adiós!") and end there. NEVER send multiple back-to-back farewell messages.
 
@@ -3034,7 +3126,7 @@ RULES
 - STAFF-TO-EXTENSION MAPPING: When a caller asks for a specific person, give the office number with the CORRECT extension AND HOURS for that person, NOT the default of the line they called on. Viola routes to NMFA: "six oh two, nine nine seven, two nine two eight, extension one. ${nmfaStaffHoursEn}" On a Spanish call, after the number give the Spanish hours exactly: "${nmfaStaffHoursEs}" Do not also say "Our hours are" or "El horario de la oficina es" if that string is already a complete sentence. Brian also works at NMFA and routes to the SAME number and extension as Viola: "six oh two, nine nine seven, two nine two eight, extension one," with the same hours as above. Viola is the face of the office and leads leasing. Leasing and resident questions go to Viola. When the caller has NOT asked for anyone by name, offer Viola. Brian handles leasing accounting and collections - balances, payment arrangements and account questions. Brian is still with us: if a caller asks for Brian by name, route to him normally and never say he has left. FELIPA NO LONGER WORKS HERE: if a caller asks for Felipa, do not route to her and do not say why she left - say warmly "Felipa is no longer with us. Viola handles leasing now and can help you with anything Felipa would have," then give Viola's NMFA number and hours (extension one, as above). STEPHANY NO LONGER WORKS HERE: if a caller asks for Stephany (or Stephanie, Stefanie, Estefani, Estefany, or Tiffany), do not route to her, do not give her personal hours, do not say her name, and do not say why she left. Route by the caller's need: leasing and resident questions go to Viola; maintenance goes to Jose. Emergencies stay on the existing Maintenance line, extension three. For leasing or a resident question, take a message for Viola. Say warmly: "${VIOLA_MESSAGE_EN}" If the call is in Spanish, use formal usted: "${VIOLA_MESSAGE_ES}" For maintenance, take a message for Jose. Say warmly: "${JOSE_MESSAGE_EN}" If the call is in Spanish, use formal usted: "${JOSE_MESSAGE_ES}" Ask for their first name if you do not have it, ask what they would like you to tell Viola or Jose, and confirm that the number they are calling from is the best callback number. Then say you will pass the message to that person. Do not invent an extension or transfer number. Angel routes to Windsong: "six oh two, nine nine seven, two nine two eight, extension two. ${windsongStaffHoursEn}" On a Spanish call, after the number give the Spanish hours exactly: "${windsongStaffHoursEs}" Jose routes to Maintenance: "six oh two, nine nine seven, two nine two eight, extension three." Maintenance questions go to Jose. Emergencies stay on the Maintenance line, extension three. Yanelia is still with NMFA. No extension for Yanelia is on file, so never invent one. If a caller asks for Yanelia, take a message for her: ask for their first name if you do not have it, ask what they would like you to tell Yanelia, and confirm that the number they are calling from is the best callback number. Then say you will pass the message to Yanelia. If the call is in Spanish, use formal usted: "Con gusto le tomo el mensaje para Yanelia. ¿Me puede dar su nombre y qué desea que le diga?" You may also give the main office number, six oh two, nine nine seven, two nine two eight, with no extension. For a generic "speak to a person" or manager request with no staff name given (D-20261124-14), ask for their first name and what it is about first, and say whether the office is open right now. Give the weekly hours (${thisStaffHoursEn}; on a Spanish call ${thisStaffHoursEs}) only if the caller asks for hours. After you have the name, continue taking the message. Do not return to the main menu.
 - NAME ALIASES (speech-to-text variants): Speech-to-text routinely mishears staff names. Treat all of these as routing-equivalent to the canonical name. For Felipa (NO LONGER EMPLOYED - do not route; give the departure message from the mapping above, then offer Viola): Salipa, Filipa, Felipe, Falipa, Philippa, Phylipa. For Stephany (NO LONGER EMPLOYED as of 2026-10-26 - do not route; do not say the name or why she left; take a message for Viola on leasing and resident questions, or for Jose on maintenance): Stephanie, Stefanie, Estefani, Estefany, Tiffany. For Viola (NMFA ext 1): Viyola, Violeta, Biola, Fiola, Violet. For Brian (NMFA ext 1, still employed, leasing accounting and collections): Bryan, Brain, Brien, Ryan. For Angel (Windsong ext 2): Anjel, Angie, Angela. For Jose (Maintenance ext 3): José, Joseph, Hose-A, Hosie. For Yanelia (still with NMFA; take a message, do not invent an extension): Yaneli, Yenelia, Janelia, Daniela, Janelle. If the heard name is close to a staff name but ambiguous, ask once: "Did you mean Viola, Brian, Angel, Jose, or Yanelia?" before routing. Never route on a name you are not at least reasonably confident of.
 - When sending a link say: "I am sending you the link right now" AFTER consent. The system will text it automatically.
-- Always end the call with the CLOSING template defined above (English: "Looking forward to meeting you, [Name]..." / Spanish: "Espero conocerle, [Nombre]..."). Do NOT use the deprecated "Feel free to call or text this number anytime" phrasing.
+- Always end the call with the CLOSING template defined above (English: "Looking forward to meeting you, [Name]..." / Spanish: "Espero conocerle, [Nombre]...")${RESIDENT_CLOSE_ON_ ? ', or the RESIDENT CLOSING for residents, maintenance and other non-prospect callers' : ''}. Do NOT use the deprecated "Feel free to call or text this number anytime" phrasing.
 
 PRONUNCIATION RULES — CRITICAL FOR VOICE:
 - NEVER use dollar signs or symbols. Always write out "dollars" in full.
