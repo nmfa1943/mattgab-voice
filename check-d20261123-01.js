@@ -49,6 +49,8 @@ module.exports = {
 }
 const quiet = console.log; console.log = () => {};
 const api = loadHelpers();
+// D-20261201-02 option D (Jenea Dec 1: "Yes, during office hours Leo should give ext 1 right away when someone asks for a person").
+const D_EXT1 = String(process.env.LEO_HUMAN_EXT1 || '').trim().toLowerCase() === 'true';
 console.log = quiet;
 
 const NMF = Object.values(api.PROPERTIES).find(p => p.key === 'nmfa');
@@ -178,11 +180,21 @@ test('2a open right now, per property, America/Phoenix time', () => {
 test('2b first handoff (D-20261124-14): name first, open-now status, no weekly hours unless asked, EN and formal ES', () => {
   const t = phx(2026, 11, 20, 14, 31);
   const en = api.officeHandoffLine_({ property: NMF, conversation: [] }, false, t);
+  const es = api.officeHandoffLine_({ property: NMF, conversation: [] }, true, t);
+  if (D_EXT1) {
+    // Option D on, office open: the number with extension one right away, then the message offer and the name ask.
+    assert.match(en, /^Of course\. Right now the office is open, until five P M\. You can reach a person on our team at six oh two, nine nine seven, two nine two eight, extension one\. Or I can take a message for the team\. What's your first name, and what's it about\?$/);
+    assert.match(es, /En este momento la oficina está abierta, hasta las cinco de la tarde\./);
+    assert.match(es, /extensión uno\./);
+    assert.match(es, /¿Me puede dar su nombre y decirme de qué se trata\?$/);
+    assert.doesNotMatch(en, /Monday through Friday|nine A M to five P M/);
+    assert.doesNotMatch(es, /lunes a viernes/);
+  } else {
   assert.match(en, /^Of course\. I can take a message for the team\. Right now the office is open, until five P M\. What's your first name, and what's it about\?$/);
   assert.doesNotMatch(en, /2928|Monday through Friday|nine A M to five P M/);
-  const es = api.officeHandoffLine_({ property: NMF, conversation: [] }, true, t);
   assert.match(es, /^Claro\. Puedo tomarle un mensaje para el equipo\. En este momento la oficina está abierta, hasta las cinco de la tarde\. ¿Me puede dar su nombre y decirme de qué se trata\?$/);
   assert.doesNotMatch(es, /2928|lunes a viernes/);
+  }
   assert.doesNotMatch(es, /\b(tú|te|puedes|quieres)\b/);
   const withHours = api.officeHandoffLine_({ property: NMF, conversation: [] }, false, t, { includeHours: true });
   assert.match(withHours, /What's your first name, and what's it about\?$/);
@@ -212,6 +224,11 @@ test('2c lead 200114 shape: second ask for a person goes straight to the message
     ['Can I please speak to someone?', recital],
   ], phx(2026, 11, 20, 14, 30));
   const last = out[out.length - 1].spoken;
+  if (D_EXT1) {
+    // Option D on, office open: every ask gets the number with extension one again, never the weekly hours.
+    assert.match(last, /two nine two eight, extension one\./, last);
+    assert.doesNotMatch(last, /Monday through Friday/, last);
+  } else
   assert.doesNotMatch(last, /2928|two nine two eight|Monday through Friday/, last);
   assert.match(last, /Right now the office is open, until five P M\./);
   assert.match(last, /take your message right now/);
@@ -246,6 +263,10 @@ test('2f model-path hints: "is the office open?" gets the open-now line; repeat 
   assert.match(h1, /Right now the office is open, until five P M\./);
   const conv2 = [{ role: 'system', content: 'x' }, { role: 'user', content: 'help' }, { role: 'assistant', content: 'You can reach our office at six oh two, nine nine seven, two nine two eight, extension one.' }, { role: 'user', content: 'Can I please speak to someone?' }];
   const h2 = api.buildTurnSystemHints(conv2, { property: NMF, nowMs: phx(2026, 11, 20, 14, 31) });
+  if (D_EXT1) {
+    assert.match(h2, /Give the office number with the extension again, then offer the message\. Do NOT read the weekly hours\./);
+    assert.match(h2, /extension one\./);
+  } else
   assert.match(h2, /Do NOT read the office number or the hours again/);
   const p = api.buildSystemPrompt(Object.assign({}, NMF, { units: '' }), LIVE);
   assert.match(p, /SECOND ASK FOR A PERSON/);

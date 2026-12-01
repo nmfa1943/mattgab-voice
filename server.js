@@ -1241,6 +1241,7 @@ function ensureIntakeBeforeClose_(text, session, opts) {
   if (!conv.some(m => m && m.role === 'user')) return t;
   if (isMaintenanceCall(conv, { recentUserTurns: 3 })) return t;
   if (classifyNonLeadCall_(conv) || spamCall_(conv)) return t;
+  if (NONLEAD_TAG_ON_ && nonLeadBusinessCall_(conv)) return t;   // D-20261201-02 E
   if (residentServiceCall_(conv)) return t;   // D-20261130-03
   const g = session.loopGuard;
   if (g && (g.messageFlow || g.hungUp)) return t;
@@ -1272,6 +1273,7 @@ function prospectIntakeHint_(conversation, opts) {
   opts = opts || {};
   if (isMaintenanceCall(conversation, { recentUserTurns: 3 })) return '';
   if (classifyNonLeadCall_(conversation) || spamCall_(conversation)) return '';
+  if (NONLEAD_TAG_ON_ && nonLeadBusinessCall_(conversation)) return '';   // D-20261201-02 E
   if (residentServiceCall_(conversation)) return '';   // D-20261130-03
   const lastUser = recentUserTurns_(conversation, 1).join(' ');
   if (!lastUser || officeRequestIntent_(lastUser) || isBareMessageRequest_(lastUser)) return '';
@@ -1406,7 +1408,9 @@ function officeTurnHints_(conversation, opts) {
   const norm = normalizeLoopText_(lastUser);
   let out = '';
   if (officeRequestIntent_(lastUser) && officeLineAlreadyGiven_(conversation || [])) {
-    out += '\n\nTHIS TURN ONLY: the caller asked for a person AGAIN, and you already gave the office number on this call. Do NOT read the office number or the hours again. Go straight to TAKE THE MESSAGE. Say: "' + officeSecondAskLine_(fakeSession, !!opts.isSpanish, opts.nowMs) + '"';
+    out += humanExtLine_(fakeSession, !!opts.isSpanish, opts.nowMs)   // D-20261201-02 D
+      ? '\n\nTHIS TURN ONLY (D-20261201-02 D): the caller asked for a person AGAIN and the office is open. Give the office number with the extension again, then offer the message. Do NOT read the weekly hours. Say: "' + officeSecondAskLine_(fakeSession, !!opts.isSpanish, opts.nowMs) + '"'
+      : '\n\nTHIS TURN ONLY: the caller asked for a person AGAIN, and you already gave the office number on this call. Do NOT read the office number or the hours again. Go straight to TAKE THE MESSAGE. Say: "' + officeSecondAskLine_(fakeSession, !!opts.isSpanish, opts.nowMs) + '"';
   } else if (officeRequestIntent_(lastUser)) {
     const includeHours = officeHoursAsked_(lastUser);
     out += '\n\nTHIS TURN ONLY: the caller asked for a manager or a person. Ask for their first name and what it is about FIRST. Say whether the office is open right now. ' + (includeHours ? 'They also asked about hours, so give the official weekly hours once after the open-now line. ' : 'Do NOT recite office hours unless the caller asks for hours. Do NOT read the weekly hours. ') + 'Say: "' + officeHandoffLine_(fakeSession, !!opts.isSpanish, opts.nowMs, { includeHours: includeHours }) + '"';
@@ -1421,6 +1425,433 @@ function officeTurnHints_(conversation, opts) {
   return out;
 }
 
+// ============================================================
+// D-20261201-02 (STAGED): Dec 1 transcript audit fixes, options A to E.
+// Leads 200162 (invented bed frame and mattress, dishwasher asked 4 times,
+// tour text offered about 6 times, apply ask got the tour link only),
+// 200163 and 200164 ("talk to a human" handled two ways), 200163 and 200166
+// (a vendor and a sales call saved as new leads).
+// Every option is OFF unless its Railway variable is exactly 'true', so the
+// merge alone changes nothing:
+//   A LEO_NO_GUESS_FEATURES=true  unit features only from the verified list, else "the team will confirm"
+//   B LEO_OFFER_CAP=true          the same offer at most twice per call; repeated questions get an answer or a message
+//   C LEO_APPLY_TEXT_NOW=true     an apply question gets the application link texted right away, plus the tour offer
+//                                 (LEO_APPLY_PRESELECT=false keeps the bare locations=2 link)
+//   D LEO_HUMAN_EXT1=true         office open + "talk to a human" = the office number, extension one, every time (EN and ES)
+//                                 (WindSong callers get extension two, Jenea Dec 1; LEO_HUMAN_EXT_WINDSONG=one would use one)
+//   E LEO_NONLEAD_TAG=true        vendor, sales and test calls are tagged (status vendor / test), so no lead texts
+// Section 8 and HOME Inc. wording is not touched by any option (Jenea, Dec 1).
+// ============================================================
+const D0102_ON_ = (name) => String(process.env[name] || '').trim().toLowerCase() === 'true';
+const NO_GUESS_ON_      = D0102_ON_('LEO_NO_GUESS_FEATURES');
+const OFFER_CAP_ON_     = D0102_ON_('LEO_OFFER_CAP');
+const APPLY_TEXT_NOW_ON_ = D0102_ON_('LEO_APPLY_TEXT_NOW');
+const APPLY_PRESELECT_ON_ = APPLY_TEXT_NOW_ON_ && String(process.env.LEO_APPLY_PRESELECT || '').trim().toLowerCase() !== 'false';
+const HUMAN_EXT1_ON_    = D0102_ON_('LEO_HUMAN_EXT1');
+const NONLEAD_TAG_ON_   = D0102_ON_('LEO_NONLEAD_TAG');
+
+// ---------- A: unit features ----------
+// The verified list is the website's property facts (includes/property-facts-data.php,
+// D-20261119-11, every item checked by Jenea Nov 19 2026). Nothing else counts as known,
+// except two facts Jenea verified on Dec 1 2026 for BOTH properties: "Units are unfurnished and
+// don't have dishwashers". Leo says those plainly (FEATURE_UNFURNISHED_* / FEATURE_NO_DISHWASHER_*).
+const VERIFIED_FEATURES_ = {
+  nmfa: {
+    home: ['central air and heating', 'ceiling fans', 'walk-in closets', 'linen closets', 'a patio or balcony', 'cable ready'],
+    community: ['a swimming pool', 'BBQ and picnic areas', 'a basketball court', 'an on-site laundry facility', 'a community room', 'covered parking (ask the office about cost)'],
+    homeEs: ['aire acondicionado y calefacción central', 'ventiladores de techo', 'clósets amplios (walk-in)', 'clósets de blancos', 'patio o balcón', 'conexión para cable'],
+    communityEs: ['alberca', 'áreas de asador y picnic', 'cancha de básquetbol', 'lavandería en la propiedad', 'salón comunitario', 'estacionamiento techado (pregunte en la oficina por el costo)'],
+    // What a sentence may state as fact at this property.
+    allow: /\b(central air|air conditioning|a\/?c|heating|ceiling fans?|walk[- ]in closets?|linen closets?|closets?|patio|balcon(y|ies)|cable ready|cable|pool|bbq|barbecue|picnic|basketball|on[- ]site laundry|laundry (facility|facilities|room)|community room|covered parking|parking|aire acondicionado|calefaccion|ventiladores?|closets?|patio|balcon|alberca|piscina|asador|basquetbol|lavanderia|salon comunitario|estacionamiento)\b/
+  },
+  windsong: {
+    home: ['central air and heating', 'stainless steel appliances', 'ceiling fans', 'tile and vinyl flooring', 'large bedrooms', 'high-speed internet ready', 'window coverings', 'a tub and shower'],
+    community: ['a swimming pool and sundeck', 'BBQ and picnic areas', 'a pet play area', 'on-site laundry facilities', 'a clubhouse and multi-use room', 'package service', 'maintenance and a property manager on site', 'a fenced community', 'assigned and open parking'],
+    homeEs: ['aire acondicionado y calefacción central', 'electrodomésticos de acero inoxidable', 'ventiladores de techo', 'pisos de loseta y vinil', 'recámaras amplias', 'listo para internet de alta velocidad', 'cortinas o persianas', 'tina y regadera'],
+    communityEs: ['alberca con terraza', 'áreas de asador y picnic', 'área de juegos para mascotas', 'lavandería en la propiedad', 'casa club y salón de usos múltiples', 'servicio de paquetería', 'mantenimiento y gerente en la propiedad', 'comunidad cercada', 'estacionamiento asignado y abierto'],
+    allow: /\b(central air|air conditioning|a\/?c|heating|stainless( steel)? appliances|appliances|ceiling fans?|tile|vinyl|flooring|floors?|large bedrooms|internet|window coverings|blinds|tub|shower|pool|sundeck|bbq|barbecue|picnic|pet play|dog park|on[- ]site laundry|laundry (facility|facilities|room)|clubhouse|multi[- ]use room|package|fenced|gated|parking|aire acondicionado|calefaccion|electrodomesticos|acero inoxidable|ventiladores?|loseta|vinil|pisos?|internet|cortinas|persianas|tina|regadera|alberca|piscina|terraza|asador|mascotas|lavanderia|casa club|paqueteria|cercada|estacionamiento)\b/
+  }
+};
+// Things callers ask about. Normalized (no accents), so Spanish matches without accents.
+const FEATURE_Q_RE_ = /\b(furnish(ed|ing)?|unfurnished|furniture|a bed|beds? in (there|it)|bed ?frame|mattress|couch|sofa|dining table|dishwasher|dish washer|washer|dryer|washer and dryer|w\/?d|hook ?ups?|laundry|fridge|refrigerator|ice ?box|freezer|stove|oven|microwave|appliances?|garbage disposal|air condition\w*|a\/?c|ac unit|heating|heater|ceiling fans?|closets?|patio|balcon(y|ies)|floors?|flooring|carpet|tile|hardwood|parking|garage|carport|pool|gym|fitness|wi ?fi|internet (included|service|ready)|cable (included|ready)|storage|amueblad[oa]s?|sin amueblar|muebles|cama|colchon|sofa|lavaplatos|lavavajillas|lavadora|secadora|refrigerador|congelador|estufa|horno|microondas|electrodomesticos|aire acondicionado|calefaccion|ventilador(es)?|clos[e]?t|armario|balcon|piso|alfombra|estacionamiento|cochera|alberca|piscina|gimnasio)\b/;
+// Features a sentence must never state as fact unless the verified list allows it.
+const FEATURE_RISK_RE_ = /\b(furnish(ed|ing)?|unfurnished|furniture|bed ?frames?|mattress(es)?|a bed\b|couch|sofa|dining table|dishwashers?|dish washers?|washer and dryer|washers? and dryers?|in[- ]unit (laundry|washer)|hook ?ups?|refrigerators?|fridges?|stoves?|ovens?|ranges?|microwaves?|garbage disposals?|(standard|full|kitchen|all) (kitchen )?appliances|appliances (are )?included|garages?|carports?|gym|fitness (center|room)|storage (unit|units|room)|hardwood|carpet(ed|ing)?|amueblad[oa]s?|sin amueblar|muebles|colchon(es)?|cama|lavaplatos|lavavajillas|lavadora|secadora|refrigerador|estufa|horno|microondas|electrodomesticos|cochera|gimnasio|alfombra)\b/;
+const FEATURE_HEDGE_RE_ = /\b(are you asking|asking (about|whether|if)|do you mean|did you mean|se refiere|pregunta (si|por)|confirm|not sure|don'?t (want to )?(guess|know|have)|do not (have|know)|i'?ll (check|ask)|will (check|find out)|no (lo )?s[eé]|no tengo|confirm(e|ar|ara|arle|arlo)|no quiero adivinar|averiguar)\b/;
+const FEATURE_CONFIRM_EN_ = "I don't want to guess on that, so I'll have our team confirm it for you.";
+const FEATURE_CONFIRM_ES_ = 'No quiero adivinar, así que le pido a nuestro equipo que se lo confirme.';
+// Verified Dec 1 2026 (Jenea), NMF and WindSong alike.
+const FEATURE_UNFURNISHED_EN_ = "Our homes are unfurnished, so there's no furniture, bed or mattress.";
+const FEATURE_UNFURNISHED_ES_ = 'Nuestros departamentos no están amueblados, así que no incluyen muebles, cama ni colchón.';
+const FEATURE_NO_DISHWASHER_EN_ = "Our homes don't have a dishwasher.";
+const FEATURE_NO_DISHWASHER_ES_ = 'Nuestros departamentos no tienen lavaplatos.';
+// Words answered by those two facts (normalized text).
+const FEATURE_FURNITURE_WORD_RE_ = /^(furnish(ed|ing)?|unfurnished|furniture|bed ?frames?|mattress(es)?|a bed|beds?( in (there|it))?|couch(es)?|sofas?|dining tables?|amueblad[oa]s?|sin amueblar|muebles|colchon(es)?|camas?)$/;
+const FEATURE_DISHWASHER_WORD_RE_ = /^(dishwashers?|dish washers?|lavaplatos|lavavajillas)$/;
+function featureFactKind_(word) {
+  const w = String(word || '').replace(/\s+/g, ' ').trim();
+  if (FEATURE_FURNITURE_WORD_RE_.test(w)) return 'furniture';
+  if (FEATURE_DISHWASHER_WORD_RE_.test(w)) return 'dishwasher';
+  return '';
+}
+// Spans that state the verified facts the right way round ("unfurnished", "no dishwasher",
+// "don't have a dishwasher", "no están amueblados", "sin muebles"). Removed before checking a sentence.
+const FEATURE_TRUE_NEG_RE_ = /\b(unfurnished|(not|isn't|aren't|don't come|doesn't come|do not come|does not come) furnished|sin amueblar|no (estan|esta|vienen|viene) amueblad[oa]s?)\b|\b(no|without|(don't|doesn't|do not|does not|won't) (have|include|come with)|there's no|there is no|no (tienen|tiene|incluyen|incluye|traen|trae)|sin|ni)\b((?:[\s,]+(?:a|an|any|or|and|un|una|ni|y|o|furniture|beds?|bed ?frames?|mattress(?:es)?|couch(?:es)?|sofas?|dining tables?|dishwashers?|dish washers?|muebles|camas?|colchon(?:es)?|lavaplatos|lavavajillas))+)/g;
+const FEATURE_CLARIFY_RE_ = /\b(are you asking|asking (about|whether|if)|do you mean|did you mean|se refiere|pregunta (si|por))\b/;
+
+function featureFlat_(text) {
+  return normalizeForMatch_(text).replace(/[’']/g, "'");
+}
+function featurePropertyKey_(property) {
+  const k = property && property.key;
+  return (k === 'windsong') ? 'windsong' : 'nmfa';
+}
+// The feature words a caller turn asks about ([] when none, or when it is a repair call).
+function featureQuestionTerms_(text) {
+  const t = featureFlat_(text);
+  if (!t.trim()) return [];
+  if (PROBLEM_RE.test(t) || EXPLICIT_MAINT_REQUEST_RE.test(t)) return [];   // "the dishwasher is leaking" is maintenance
+  if (/\b(problem|issue|noise|noisy|repair|fix|fixed|making a (noise|sound)|problema|ruido|arreglar|reparar|reparacion)\b/.test(t)) return [];   // lead 200157: "a problem with the pool" 
+  const out = [];
+  const re = new RegExp(FEATURE_Q_RE_.source, 'g');
+  let m;
+  while ((m = re.exec(t)) !== null) { const w = m[0].replace(/\s+/g, ' '); if (out.indexOf(w) === -1) out.push(w); }
+  return out;
+}
+function featureCallerAsk_(conversation) {
+  if (!NO_GUESS_ON_) return null;
+  if (isMaintenanceCall(conversation, { recentUserTurns: 3 })) return null;
+  if (classifyNonLeadCall_(conversation)) return null;
+  const last = recentUserTurns_(conversation, 1).join(' ');
+  const terms = featureQuestionTerms_(last);
+  return terms.length ? { terms: terms, text: last } : null;
+}
+function featureNoGuessHint_(conversation, opts) {
+  opts = opts || {};
+  const ask = featureCallerAsk_(conversation);
+  if (!ask) return '';
+  const key = featurePropertyKey_(opts.property);
+  const f = VERIFIED_FEATURES_[key];
+  const es = !!opts.isSpanish;
+  const home = (es ? f.homeEs : f.home).join(', ');
+  const comm = (es ? f.communityEs : f.community).join(', ');
+  return '\n\nTHIS TURN ONLY (D-20261201-02 A): the caller asked about a unit or community feature (' + ask.terms.join(', ') + '). ' +
+    'The ONLY verified features for this property are. In the home: ' + home + '. In the community: ' + comm + '. ' +
+    'Also verified (both properties): the homes are unfurnished (no furniture, bed or mattress) and do not have a dishwasher. ' +
+    'If they asked whether it is furnished, or about furniture, a bed or a mattress, say plainly: "' + (es ? FEATURE_UNFURNISHED_ES_ : FEATURE_UNFURNISHED_EN_) + '" ' +
+    'If they asked about a dishwasher, say plainly: "' + (es ? FEATURE_NO_DISHWASHER_ES_ : FEATURE_NO_DISHWASHER_EN_) + '" ' +
+    'If what they asked about is on the list, say so plainly in one short sentence. ' +
+    'If it is NOT on the list (for example a washer and dryer in the unit, a microwave, specific kitchen appliances), do NOT guess, do NOT offer two possibilities with "or", and do NOT say it is "standard". Say exactly: "' + (es ? FEATURE_CONFIRM_ES_ : FEATURE_CONFIRM_EN_) + '" ' +
+    'Never say a home is furnished or has a dishwasher. Answer the question first; do not replace the answer with a tour offer.';
+}
+// Model-path backstop: a sentence that states an unverified feature as fact is replaced by the confirm line (once).
+function enforceFeatureNoGuess_(text, session, opts) {
+  opts = opts || {};
+  if (!NO_GUESS_ON_) return text;
+  const conv = (session && session.conversation) || [];
+  if (isMaintenanceCall(conv, { recentUserTurns: 3 })) return text;
+  const key = featurePropertyKey_((session && session.property) || opts.property);
+  const allow = VERIFIED_FEATURES_[key].allow;
+  const es = !!(opts.isSpanish || (session && session.isSpanish));
+  const confirm = es ? FEATURE_CONFIRM_ES_ : FEATURE_CONFIRM_EN_;
+  const parts = String(text || '').split(/(?<=[.!?])\s+|\s+[—–]\s+|;\s+/);
+  const factLine = { furniture: es ? FEATURE_UNFURNISHED_ES_ : FEATURE_UNFURNISHED_EN_, dishwasher: es ? FEATURE_NO_DISHWASHER_ES_ : FEATURE_NO_DISHWASHER_EN_ };
+  let replaced = false, confirmUsed = false;
+  const used = {};
+  const out = [];
+  for (const p of parts) {
+    const flat = featureFlat_(p);
+    // "unfurnished", "no dishwasher" and the like are the verified facts: they never count against a sentence.
+    const rest = flat.replace(new RegExp(FEATURE_TRUE_NEG_RE_.source, 'g'), ' ');
+    const words = rest.match(new RegExp(FEATURE_RISK_RE_.source, 'g')) || [];
+    const need = [];
+    let bad = false;
+    for (const riskWord of words) {
+      const kind = featureFactKind_(riskWord);
+      if (kind) {
+        // A wrong claim (furnished, a bed, a dishwasher) gets the verified fact; a clarifying question is fine.
+        if (!FEATURE_CLARIFY_RE_.test(flat) && need.indexOf(kind) === -1) need.push(kind);
+        continue;
+      }
+      if (FEATURE_HEDGE_RE_.test(flat)) continue;
+      // WindSong may say "stainless steel appliances"; nobody may say a washer and dryer, a microwave...
+      const allowedHere = allow.test(riskWord) && !/(washer|dryer|hook|microwave|fridge|refrigerator|stove|oven|range|disposal|lavadora|secadora|refrigerador|estufa|horno|microondas)/.test(riskWord);
+      if (!allowedHere) bad = true;
+    }
+    if (!bad && !need.length) { out.push(p); continue; }
+    replaced = true;
+    for (const k of need) if (!used[k]) { out.push(factLine[k]); used[k] = true; }
+    if (bad && !confirmUsed) { out.push(confirm); confirmUsed = true; }
+  }
+  if (!replaced) return text;
+  if (session && confirmUsed) session.featureConfirmNeeded = true;
+  // Each kept piece reads as its own sentence (a piece after a dash gets a capital and a full stop).
+  const tidy = out.map(x => String(x).trim().replace(/^[,;:\s]+/, '')).filter(Boolean)
+    .map(x => x.charAt(0).toUpperCase() + x.slice(1))
+    .map(x => /[.!?]$/.test(x) ? x : x + '.');
+  const res = tidy.join(' ').replace(/\s+/g, ' ').trim();
+  return res || confirm;
+}
+// Lead notes and action: which features the caller asked about that are not on the verified list.
+function featureLeadTag_(session) {
+  if (!NO_GUESS_ON_ || !session) return null;
+  const conv = session.conversation || [];
+  if (isMaintenanceCall(conv, {})) return null;
+  const key = featurePropertyKey_(session.property);
+  const allow = VERIFIED_FEATURES_[key].allow;
+  const asked = [];
+  for (const m of conv) {
+    if (!m || m.role !== 'user') continue;
+    for (const w of featureQuestionTerms_(m.content || '')) {
+      if (featureFactKind_(w)) continue;   // answered by the Dec 1 verified facts (unfurnished, no dishwasher)
+      if (allow.test(w) && !/(furnish|furniture|bed|mattress|couch|sofa|dishwasher|washer|dryer|hook|microwave|fridge|refrigerator|ice ?box|stove|oven|range|disposal|appliance|amueblad|muebles|colchon|cama|lavaplatos|lavavajillas|lavadora|secadora|refrigerador|estufa|horno|microondas|electrodomesticos)/.test(w)) continue;
+      const label = w.replace(/^a /, '');
+      if (asked.indexOf(label) === -1) asked.push(label);
+    }
+  }
+  if (!asked.length) return null;
+  const list = asked.slice(0, 6).join(', ');
+  return {
+    notes: 'FEATURE QUESTION (team to confirm, D-20261201-02 A): caller asked about ' + list + '. Leo did not guess.\n',
+    action: 'Confirm unit features asked about: ' + list + '.'
+  };
+}
+
+// ---------- B: offer cap and repeated questions ----------
+const OFFER_CAP_MAX_ = 2;
+// Which offer (call to action) a question sentence makes. Only questions count:
+// "I am sending you the tour link right now" is the next step, not an offer.
+function offerKind_(sentence) {
+  const s = featureFlat_(sentence);
+  if (!/\?\s*$/.test(String(sentence || '').trim()) && !/^\s*¿/.test(String(sentence || ''))) return null;
+  const textVerb = /\b(text|texting|send|sending|envi\w*|mand\w*)\b/;
+  if (/\b(tour|visit|come see|book a time|pick a time|schedule|recorrido|visita|cita|conocer)\b/.test(s) && (textVerb.test(s) || /\b(book|booking|schedule|programar|agendar)\b/.test(s))) return 'tour';
+  if (/\b(application|apply|aplicacion|solicitud)\b/.test(s) && textVerb.test(s)) return 'apply';
+  if (/\b(waiting list|waitlist|wait list|lista de espera)\b/.test(s)) return 'waitlist';
+  return null;
+}
+function splitReplySentences_(text) {
+  return String(text || '').split(/(?<=[.!?])\s+/).filter(x => x.trim());
+}
+// How many times each offer was made since the caller last said yes to it.
+function offerCounts_(conversation) {
+  const counts = { tour: 0, apply: 0, waitlist: 0 };
+  let lastKinds = [];
+  for (const m of (conversation || [])) {
+    if (!m) continue;
+    if (m.role === 'assistant') {
+      lastKinds = [];
+      for (const s of splitReplySentences_(m.content)) { const k = offerKind_(s); if (k) { counts[k]++; if (lastKinds.indexOf(k) === -1) lastKinds.push(k); } }
+    } else if (m.role === 'user') {
+      // A yes to the offer starts the next step fresh (book now or text the link).
+      const said = String(m.content || '');
+      const shortYes = isConsentAffirmative(said) && said.trim().split(/\s+/).length <= 4;
+      if (lastKinds.length && shortYes) { for (const k of lastKinds) counts[k] = 0; }
+      // "I would like to come see it" accepts the tour whenever it is said.
+      if (/\b(i would like|i'?d like|i want|i wanna|quiero|me gustaria) (to )?(come|see|tour|visit|ir|ver|conocer|visitar)\b/i.test(normalizeForMatch_(said))) counts.tour = 0;
+      lastKinds = [];
+    }
+  }
+  return counts;
+}
+const OFFER_CAP_MESSAGE_EN_ = "I can also take a message and have our team call you back. What would you like me to tell them?";
+const OFFER_CAP_MESSAGE_ES_ = '¿Desea que le tome un mensaje para que nuestro equipo le devuelva la llamada?';
+function enforceOfferCap_(text, session, opts) {
+  opts = opts || {};
+  if (!OFFER_CAP_ON_) return text;
+  const conv = (session && session.conversation) || [];
+  const counts = offerCounts_(conv);
+  const es = !!(opts.isSpanish || (session && session.isSpanish));
+  const parts = splitReplySentences_(text);
+  const kept = [];
+  let dropped = false;
+  for (const p of parts) {
+    const k = offerKind_(p);
+    if (k && counts[k] >= OFFER_CAP_MAX_) { dropped = true; continue; }
+    kept.push(p);
+  }
+  if (!dropped) return text;
+  if (session) { session.offerCapHits = (session.offerCapHits || 0) + 1; }
+  let res = kept.join(' ').trim();
+  // Nothing left to ask: offer the message once instead of the same offer again.
+  const msgLine = es ? OFFER_CAP_MESSAGE_ES_ : OFFER_CAP_MESSAGE_EN_;
+  const msgSaid = conv.some(m => m && m.role === 'assistant' && String(m.content || '').indexOf(msgLine) !== -1);
+  if (!res || !/\?\s*$/.test(res)) {
+    if (!msgSaid) res = (res ? res + ' ' : '') + msgLine;
+    else if (!res) res = es ? '¿Hay algo más en lo que le pueda ayudar?' : 'Is there anything else I can help you with?';
+  }
+  return res;
+}
+// The caller asked the same thing before on this call (same feature word, or most of the same words).
+const REPEAT_Q_STOP_ = /^(the|a|an|is|are|do|does|did|you|your|it|in|there|they|have|has|what|and|or|of|to|for|i|me|my|so|that|this|any|el|la|los|las|un|una|de|que|tiene|hay|es|en|y|o|si|no|ok|okay|yes|yeah)$/;
+function repeatQuestionInfo_(conversation) {
+  if (!OFFER_CAP_ON_) return null;
+  const users = (conversation || []).filter(m => m && m.role === 'user').map(m => String(m.content || ''));
+  if (users.length < 2) return null;
+  const last = users[users.length - 1];
+  const lastTerms = featureQuestionTerms_(last);
+  const words = (s) => featureFlat_(s).replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !REPEAT_Q_STOP_.test(w));
+  const lw = [...new Set(words(last))];
+  let times = 1;
+  for (let i = 0; i < users.length - 1; i++) {
+    const prevTerms = featureQuestionTerms_(users[i]);
+    const shared = lastTerms.filter(t => prevTerms.indexOf(t) !== -1);
+    const pw = words(users[i]);
+    const overlap = lw.length >= 3 ? lw.filter(w => pw.indexOf(w) !== -1).length / lw.length : 0;
+    if (shared.length || overlap >= 0.75) times++;
+  }
+  if (times < 2) return null;
+  return { times: times, topic: lastTerms.length ? lastTerms.join(', ') : '' };
+}
+function repeatQuestionHint_(conversation, opts) {
+  opts = opts || {};
+  const r = repeatQuestionInfo_(conversation);
+  if (!r) return '';
+  const es = !!opts.isSpanish;
+  return '\n\nTHIS TURN ONLY (D-20261201-02 B): the caller has now asked this ' + r.times + ' times' + (r.topic ? ' (' + r.topic + ')' : '') + '. ' +
+    'Answer it directly in one sentence first, with verified facts only. If you do not have the answer, say: "' + (es ? FEATURE_CONFIRM_ES_ : FEATURE_CONFIRM_EN_) + '" and offer to take a message: "' + (es ? OFFER_CAP_MESSAGE_ES_ : OFFER_CAP_MESSAGE_EN_) + '" ' +
+    'Do NOT answer with a tour offer, and do NOT repeat an offer you already made twice on this call.';
+}
+
+// ---------- C: apply questions ----------
+const APPLY_BASE_LINK_ = 'https://apexm.twa.rentmanager.com/ApplyNow?locations=2';
+// Rent Manager property IDs on that form (checked read-only Dec 1 2026: propertyID=2 preselects
+// North Mountain Foothills, propertyID=4 preselects Windsong Alliance Group LLC; same as the website, D-20261127-06).
+const APPLY_PROPERTY_ID_ = { nmfa: 2, windsong: 4 };
+function applyLinkFor_(property) {
+  const base = (property && property.apply_link) || APPLY_LINK;
+  if (!APPLY_PRESELECT_ON_) return base;
+  const id = APPLY_PROPERTY_ID_[(property && property.key) || ''];
+  return (id && base === APPLY_BASE_LINK_) ? (base + '&propertyID=' + id) : base;
+}
+const APPLY_ASK_RE_ = /\b(how (do|can|would|could) (i|we) (apply|start (an|the) application|fill out (an|the) application)|(i|we) (want|wanna|would like|need) to apply|(i'd|we'd|id) like to apply|(can|could|may) (i|we) apply|where (do|can) (i|we) apply|to apply|apply (online|for (it|that|one|the|an|a)\b)|application (link|form)|(fill out|start|send me|get) (an|the|a) application|como (puedo |podemos )?(aplicar|solicitar)|(quiero|quisiera|queremos|necesito) (aplicar|llenar (una|la) (aplicacion|solicitud)|hacer (una|la) solicitud)|para aplicar|(puedo|podemos) aplicar|llenar (una|la) (aplicacion|solicitud)|(enlace|link) (de|para) (la )?(aplicacion|solicitud)|(me )?(manda|mande|envia|envie|mandan|envian)(me)? la (aplicacion|solicitud))\b/;
+const APPLY_ALREADY_RE_ = /\b((i|we) (already |just )?(applied|submitted|filled out)|my application|our application|application status|status of (my|the) application|ya (aplique|aplicamos|hice la solicitud|llene la (aplicacion|solicitud)|envie la solicitud)|mi (aplicacion|solicitud))\b/;
+function callerApplyAsk_(text) {
+  const t = featureFlat_(text).replace(/[’']/g, "'");
+  if (!t.trim()) return false;
+  if (APPLY_ALREADY_RE_.test(t)) return false;
+  return APPLY_ASK_RE_.test(t);
+}
+function applyNowEligible_(conversation, from) {
+  if (!APPLY_TEXT_NOW_ON_) return false;
+  if (!hasCallerId(from)) return false;
+  if (isMaintenanceCall(conversation, { recentUserTurns: 3 })) return false;
+  if (classifyNonLeadCall_(conversation) || spamCall_(conversation) || (NONLEAD_TAG_ON_ && nonLeadBusinessCall_(conversation))) return false;
+  const last = recentUserTurns_(conversation, 1).join(' ');
+  if (/\b(don'?t|do not|no) (text|send)\b|\bno (me )?(mande|envie)\w* (mensajes?|textos?)\b/i.test(featureFlat_(last))) return false;
+  return callerApplyAsk_(last);
+}
+const APPLY_NOW_LINE_EN_ = "I'm texting you our application link right now, so you can apply whenever you're ready.";
+const APPLY_NOW_LINE_ES_ = 'Le envío ahora mismo por mensaje de texto el enlace de la solicitud, para que pueda aplicar cuando guste.';
+const APPLY_TOUR_LINE_EN_ = 'Would you also like to come see the home? I can text you our tour link too.';
+const APPLY_TOUR_LINE_ES_ = '¿Le gustaría también venir a conocer el departamento? También le puedo enviar el enlace para programar una visita.';
+function applyNowHint_(conversation, opts) {
+  opts = opts || {};
+  if (!applyNowEligible_(conversation, opts.from)) return '';
+  const es = !!opts.isSpanish;
+  const toured = (conversation || []).some(m => m && m.role === 'assistant' && /\b(i am sending you the tour link|estoy envi\w* el enlace (de la|para la) (visita|cita))\b/i.test(featureFlat_(m.content || '')));
+  return '\n\nTHIS TURN ONLY (D-20261201-02 C): the caller asked how to apply. The application link is being texted to the number they are calling from on this turn. ' +
+    'Answer any other question they asked in one short sentence, then say: "' + (es ? APPLY_NOW_LINE_ES_ : APPLY_NOW_LINE_EN_) + '" ' +
+    (toured ? '' : 'Then still offer the tour: "' + (es ? APPLY_TOUR_LINE_ES_ : APPLY_TOUR_LINE_EN_) + '" ') +
+    'Do NOT tell them to book a tour first in order to apply, and do NOT ask permission to text the application link.';
+}
+function applySmsBody_(property, isSpanish) {
+  const link = applyLinkFor_(property);
+  if (isSpanish) return 'Aquí está su enlace de solicitud para ' + property.name + ':\n' + link + '\n\nCuando la envíe, nuestro equipo de arrendamiento se comunicará con usted. Responda STOP para no recibir más mensajes.';
+  return "Here's your application link for " + property.name + ':\n' + link + '\n\nOnce submitted, our leasing team will follow up with you. Reply STOP to unsubscribe.';
+}
+// Sends the application link once per call when the caller asked to apply. Returns true when sent.
+async function maybeSendApplyNow_(session, callerText) {
+  try {
+    if (!session || !APPLY_TEXT_NOW_ON_) return false;
+    if ((session.sent || []).includes('apply')) return false;
+    if (!applyNowEligible_(session.conversation || [], session.from)) return false;
+    if (!callerApplyAsk_(callerText)) return false;
+    session.sent = session.sent || [];
+    session.sent.push('apply');
+    session.applyTextedNow = true;
+    await sendSms(session.from, session.to, applySmsBody_(session.property, !!session.isSpanish));
+    console.log('Apply link texted on the apply question (D-20261201-02 C)');
+    return true;
+  } catch (e) {
+    console.error('Apply link text (D-20261201-02 C) failed:', e && e.message);
+    return false;
+  }
+}
+
+// ---------- D: "talk to a human" during office hours ----------
+// Jenea Dec 1 2026: "WindSong callers should get ext 2". LEO_HUMAN_EXT_WINDSONG=one switches WindSong back to extension one.
+const HUMAN_EXT_WINDSONG_TWO_ = ['one', '1'].indexOf(String(process.env.LEO_HUMAN_EXT_WINDSONG || '').trim().toLowerCase()) === -1;
+function humanExtWords_(property) {
+  const ws = property && property.key === 'windsong';
+  if (ws && HUMAN_EXT_WINDSONG_TWO_) return { en: 'two', es: 'dos' };
+  return { en: 'one', es: 'uno' };
+}
+function humanExtLine_(session, isSpanish, nowMs) {
+  if (!HUMAN_EXT1_ON_) return '';
+  const st = officeStatusNow_((session && session.property) || null, nowMs != null ? nowMs : loopGuardNow_(session));
+  if (st.state !== 'open') return '';
+  const ext = humanExtWords_((session && session.property) || null);
+  return isSpanish
+    ? 'Puede hablar con una persona de nuestro equipo llamando al seis cero dos, nueve nueve siete, dos nueve dos ocho, extensión ' + ext.es + '.'
+    : 'You can reach a person on our team at six oh two, nine nine seven, two nine two eight, extension ' + ext.en + '.';
+}
+
+// ---------- E: vendor, sales and test calls ----------
+const NL_SELF_ID_ = "\\b(im|i am|this is|its|calling from|calling with|calling on behalf of|i work for|i work with|i work at|i represent|soy|llamo de|llamo del|hablo de|hablo del|le llamo de|de parte de|trabajo (para|con|en))\\b[^.?!\\n]{0,40}?\\b";
+const NL_VENDOR_STRONG_ = '(waste|disposal|trash service|recycling|dumpster|pest|pest control|exterminat\\w*|plumbing|plumber|roofing|landscap\\w*|lawn|pool service|pool company|hvac|heating and (air|cooling)|electrical|electric company|painting|flooring|carpet cleaning|janitorial|cleaning (company|services?)|towing|uniforms?|appliance (repair|company|supply)|locksmith|glass company|elevator|fire protection|fire extinguisher|backflow|sanitation|basura|plomeria|fumigacion|jardineria|limpieza)';
+const NL_VENDOR_WEAK_ = '(supply|supplies|services|solutions|logistics|insurance|staffing|software|telecom|wireless|internet provider|inc|llc|company|corporation|corp|group|enterprises|contractors?|compania|empresa)';
+const NL_VENDOR_WORK_RE_ = /\b(vendor|invoice|invoices|billing|purchase order|po number|quote|bid|estimate|proposal|service agreement|contract|account manager|our (service|pickup|account|contract|crew|technician)|pickup|pick up|service (day|date|call)|met with (the |your )?(leasing|office|manager|team|property)|meeting with (the |your )?(leasing|office|manager|team)|following up (with|on) (the |your )?(leasing|office|manager|team|meeting|quote|proposal)|spoke (with|to) (the |your )?(leasing|office|manager)|proveedor|factura|cotizacion|presupuesto|contrato)\b/;
+const NL_SALES_TERM_RE_ = /\b(business (account|listing|profile|page)|directory|advertis\w*|sponsored|promot(e|ing) your|marketing (package|plan|services?|solutions?)|set (you|them|your business) up for success|grow your business|more customers|lead generation|claim your|upgrade your|premium (listing|plan|placement)|reputation management|review management|your (listing|profile|page) on|our directory|our platform|cuenta de negocio|negocio|publicidad|anuncio|directorio)\b/;
+const NL_SALES_PLATFORM_RE_ = /\b(yelp|google|bing|angi|angies list|thumbtack|homeadvisor|nextdoor|yellow pages|yp|bbb|better business bureau|apartments ?com|rent ?com|apartment list|apartment guide|costar|zillow|zumper|facebook|meta|instagram|tiktok)\b/;
+const NL_PROSPECT_VETO_RE_ = /\b(bedrooms?|one bed|two bed|three bed|studio|(apartment|place|unit|home) for (me|my|us)|looking for (an |a )?(apartment|place|unit|home|rental)|move in|moving|tour|apply|application|available|availability|how much (is|are|for)|section 8|voucher|recamaras?|busco (un |una )?(apartamento|departamento|lugar|casa)|mudarme|mudarnos|disponible|disponibilidad|aplicar)\b/;
+const NL_TEST_RE_ = /\b(this is (just |only )?(a |an )?test( call)?|(a |just a )?test call|routing test|testing (the |your |this )?(line|lines|phone|phones|number|system|routing|call routing)|(im|i am|were|we are) (just )?testing|llamada de prueba|esto es una prueba|(estoy|estamos) probando (la|el) (linea|telefono|sistema))\b/;
+// Returns { kind: 'vendor' | 'sales' | 'test', label } or null. Caller turns only.
+function nonLeadBusinessCall_(conversation) {
+  const raw = callerTurnsText_(conversation);
+  if (!raw.trim()) return null;
+  const t = normalizeForMatch_(raw).replace(/[’']/g, '');
+  if (NL_TEST_RE_.test(t)) return { kind: 'test', label: 'test call' };
+  if (NL_PROSPECT_VETO_RE_.test(t)) return null;
+  if (housingReferralCall_(conversation)) return null;
+  const selfStrong = new RegExp(NL_SELF_ID_ + '[a-z0-9 &]{0,30}?\\b' + NL_VENDOR_STRONG_ + '\\b');
+  const selfWeak = new RegExp(NL_SELF_ID_ + '[a-z0-9 &]{0,30}?\\b' + NL_VENDOR_WEAK_ + '\\b');
+  const salesTerms = (t.match(new RegExp(NL_SALES_TERM_RE_.source, 'g')) || []).length;
+  const fromPlatform = new RegExp('(' + NL_SELF_ID_ + '[a-z0-9 ]{0,20}?|\\bfrom )' + NL_SALES_PLATFORM_RE_.source).test(t);
+  if (salesTerms >= 1 && (fromPlatform || salesTerms >= 2)) return { kind: 'sales', label: 'sales call to the business' };
+  if (selfStrong.test(t)) return { kind: 'vendor', label: 'vendor or service company' };
+  if (selfWeak.test(t) && NL_VENDOR_WORK_RE_.test(t)) return { kind: 'vendor', label: 'vendor or service company' };
+  return null;
+}
+const VENDOR_LEAD_STATUS_ = ['vendor', 'spam'].indexOf(String(process.env.LEO_VENDOR_STATUS || '').trim().toLowerCase()) !== -1
+  ? String(process.env.LEO_VENDOR_STATUS).trim().toLowerCase() : 'vendor';
+function nonLeadBusinessHint_(conversation, opts) {
+  opts = opts || {};
+  if (!NONLEAD_TAG_ON_) return '';
+  if (isMaintenanceCall(conversation, { recentUserTurns: 3 }) || classifyNonLeadCall_(conversation)) return '';
+  const nl = nonLeadBusinessCall_(conversation);
+  if (!nl || nl.kind === 'test') return '';
+  return '\n\nTHIS TURN ONLY (D-20261201-02 E): this caller is NOT a leasing prospect (' + nl.label + '). Do not pitch units, prices, tours or the application, and do not ask prospect questions (bedroom size, move-in date, how they heard about us). ' +
+    'Take a short message for the office: what it is about and the best callback number, one question per turn, then close with "Thank you for calling. Goodbye."' + (opts.isSpanish ? ' In Spanish use formal usted and close with "Gracias por llamar. Adiós."' : '');
+}
+
+function d0102TurnHints_(conversation, opts) {
+  let s = '';
+  try {
+    s += featureNoGuessHint_(conversation, opts);
+    s += repeatQuestionHint_(conversation, opts);
+    s += applyNowHint_(conversation, opts);
+    s += nonLeadBusinessHint_(conversation, opts);
+  } catch (e) { console.error('D-20261201-02 hints skipped:', e && e.message); }
+  return s;
+}
+function d0102CommitFilters_(spoken, session, opts) {
+  try {
+    spoken = enforceFeatureNoGuess_(spoken, session, opts);
+    spoken = enforceOfferCap_(spoken, session, opts);
+  } catch (e) { console.error('D-20261201-02 filters skipped:', e && e.message); }
+  return spoken;
+}
+
 function buildTurnSystemHints(conversation, opts) {
   opts = opts || {};
   let suffix = '';
@@ -1433,6 +1864,7 @@ function buildTurnSystemHints(conversation, opts) {
   suffix += nameSpellHint_(conversation, opts);
   suffix += nameContinueHint_(conversation, opts);
   suffix += availabilityWaitlistHint_(conversation, opts);   // D-20261127-04
+  suffix += d0102TurnHints_(conversation, opts);              // D-20261201-02 A, B, C, E (each off unless its variable is true)
   if (shouldAskOpenQuestion(conversation)) {
     const q = opts.isSpanish ? OPEN_QUESTION_ES : OPEN_QUESTION_EN;
     suffix += '\n\nTHIS TURN ONLY: the caller has given two unclear one-word replies to an either/or question. Do not repeat the either/or. Ask one open question: "' + q + '"';
@@ -2411,6 +2843,7 @@ function commitAssistantReply(session, rawText, opts) {
   spoken = ensureResidentClose_(spoken, session, opts);       // D-20261130-03
   spoken = rewriteMenuAfterName_(spoken, session, opts);      // D-20261124-14
   spoken = capNameAsks_(spoken, session, opts);               // D-20261127-04: max 2 name asks, none after goodbye
+  spoken = d0102CommitFilters_(spoken, session, opts);        // D-20261201-02 A (no feature guesses), B (offer cap)
   session.conversation = session.conversation || [];
   session.conversation.push({ role: 'assistant', content: spoken });
   session.replyCommitted = true;
@@ -2504,7 +2937,7 @@ function runPromptPipeline(session, userText, modelText, opts) {
       return { spoken: spoken, intercepted: factualIntent, hints: '', aborted: false, bargeIn: null, preAbort: preAbort, hungUp: false };
     }
   }
-  const hints = buildTurnSystemHints(session.conversation, { isSpanish: !!session.isSpanish, property: session.property });
+  const hints = buildTurnSystemHints(session.conversation, { isSpanish: !!session.isSpanish, property: session.property, from: session.from });
   if (opts.abortBeforeSend) {
     const outcome = handleBargeIn(session, modelText, { isSpanish: session.isSpanish });
     return { spoken: '', intercepted: null, hints: hints, aborted: true, bargeIn: outcome, preAbort: preAbort, hungUp: false };
@@ -3121,7 +3554,7 @@ RULES
 - NEVER state availability dates.
 - NEVER ask what time or day works for a tour. The caller picks a time from the tour booking link themselves.
 - NEVER send to office unless emergency or caller asks for a person.
-- Person requested (D-20261124-14): ask for their first name and what it is about first, say whether the office is open right now, and take a message for a callback (see TAKE THE MESSAGE above). Give weekly office hours only if the caller asks for hours. NEVER give this AI line (${property.ai_number}) as a way to reach staff - it reaches you, not a person. NEVER tell a caller they can text the office number; that has not been confirmed.
+${HUMAN_EXT1_ON_ ? '- PERSON REQUESTED WHILE THE OFFICE IS OPEN (D-20261201-02 D): when the THIS TURN ONLY status line says the office is open right now, every generic ask for a person (talk to a human, a real person, an agent, a manager, someone) gets the office number six oh two, nine nine seven, two nine two eight, extension ' + humanExtWords_(property).en + ' (Spanish: extensión ' + humanExtWords_(property).es + '), in English and in Spanish, EVERY time they ask, then the offer to take a message. This replaces the name-first rule below only while the office is open. Never say you are transferring them.\n' : ''}${NO_GUESS_ON_ ? '- UNIT FEATURES (D-20261201-02 A): the homes at both properties are unfurnished (no furniture, bed or mattress) and do not have a dishwasher; when asked, say so plainly. Never guess anything else that is in a home (a washer and dryer, a microwave, other appliances). Only state features from the verified list the THIS TURN ONLY hint gives you. Anything else: say the team will confirm it. Never say a home is furnished or has a dishwasher.\n' : ''}${OFFER_CAP_ON_ ? '- OFFER LIMIT (D-20261201-02 B): make the same offer (texting the tour link, booking a tour, texting the application link, the waiting list) at most twice per call. After that, answer the question or offer to take a message.\n' : ''}- Person requested (D-20261124-14): ask for their first name and what it is about first, say whether the office is open right now, and take a message for a callback (see TAKE THE MESSAGE above). Give weekly office hours only if the caller asks for hours. NEVER give this AI line (${property.ai_number}) as a way to reach staff - it reaches you, not a person. NEVER tell a caller they can text the office number; that has not been confirmed.
 - NO TRANSFER: Never say "I am connecting you", "hold on while I transfer", "one moment please" implying transfer, "let me transfer you", "I'll get someone for you", or any phrase that implies a live transfer to a human. Live transfer is not available (Task #100 was rolled back 2026-05-12).
 - STAFF-TO-EXTENSION MAPPING: When a caller asks for a specific person, give the office number with the CORRECT extension AND HOURS for that person, NOT the default of the line they called on. Viola routes to NMFA: "six oh two, nine nine seven, two nine two eight, extension one. ${nmfaStaffHoursEn}" On a Spanish call, after the number give the Spanish hours exactly: "${nmfaStaffHoursEs}" Do not also say "Our hours are" or "El horario de la oficina es" if that string is already a complete sentence. Brian also works at NMFA and routes to the SAME number and extension as Viola: "six oh two, nine nine seven, two nine two eight, extension one," with the same hours as above. Viola is the face of the office and leads leasing. Leasing and resident questions go to Viola. When the caller has NOT asked for anyone by name, offer Viola. Brian handles leasing accounting and collections - balances, payment arrangements and account questions. Brian is still with us: if a caller asks for Brian by name, route to him normally and never say he has left. FELIPA NO LONGER WORKS HERE: if a caller asks for Felipa, do not route to her and do not say why she left - say warmly "Felipa is no longer with us. Viola handles leasing now and can help you with anything Felipa would have," then give Viola's NMFA number and hours (extension one, as above). STEPHANY NO LONGER WORKS HERE: if a caller asks for Stephany (or Stephanie, Stefanie, Estefani, Estefany, or Tiffany), do not route to her, do not give her personal hours, do not say her name, and do not say why she left. Route by the caller's need: leasing and resident questions go to Viola; maintenance goes to Jose. Emergencies stay on the existing Maintenance line, extension three. For leasing or a resident question, take a message for Viola. Say warmly: "${VIOLA_MESSAGE_EN}" If the call is in Spanish, use formal usted: "${VIOLA_MESSAGE_ES}" For maintenance, take a message for Jose. Say warmly: "${JOSE_MESSAGE_EN}" If the call is in Spanish, use formal usted: "${JOSE_MESSAGE_ES}" Ask for their first name if you do not have it, ask what they would like you to tell Viola or Jose, and confirm that the number they are calling from is the best callback number. Then say you will pass the message to that person. Do not invent an extension or transfer number. Angel routes to Windsong: "six oh two, nine nine seven, two nine two eight, extension two. ${windsongStaffHoursEn}" On a Spanish call, after the number give the Spanish hours exactly: "${windsongStaffHoursEs}" Jose routes to Maintenance: "six oh two, nine nine seven, two nine two eight, extension three." Maintenance questions go to Jose. Emergencies stay on the Maintenance line, extension three. Yanelia is still with NMFA. No extension for Yanelia is on file, so never invent one. If a caller asks for Yanelia, take a message for her: ask for their first name if you do not have it, ask what they would like you to tell Yanelia, and confirm that the number they are calling from is the best callback number. Then say you will pass the message to Yanelia. If the call is in Spanish, use formal usted: "Con gusto le tomo el mensaje para Yanelia. ¿Me puede dar su nombre y qué desea que le diga?" You may also give the main office number, six oh two, nine nine seven, two nine two eight, with no extension. For a generic "speak to a person" or manager request with no staff name given (D-20261124-14), ask for their first name and what it is about first, and say whether the office is open right now. Give the weekly hours (${thisStaffHoursEn}; on a Spanish call ${thisStaffHoursEs}) only if the caller asks for hours. After you have the name, continue taking the message. Do not return to the main menu.
 - NAME ALIASES (speech-to-text variants): Speech-to-text routinely mishears staff names. Treat all of these as routing-equivalent to the canonical name. For Felipa (NO LONGER EMPLOYED - do not route; give the departure message from the mapping above, then offer Viola): Salipa, Filipa, Felipe, Falipa, Philippa, Phylipa. For Stephany (NO LONGER EMPLOYED as of 2026-10-26 - do not route; do not say the name or why she left; take a message for Viola on leasing and resident questions, or for Jose on maintenance): Stephanie, Stefanie, Estefani, Estefany, Tiffany. For Viola (NMFA ext 1): Viyola, Violeta, Biola, Fiola, Violet. For Brian (NMFA ext 1, still employed, leasing accounting and collections): Bryan, Brain, Brien, Ryan. For Angel (Windsong ext 2): Anjel, Angie, Angela. For Jose (Maintenance ext 3): José, Joseph, Hose-A, Hosie. For Yanelia (still with NMFA; take a message, do not invent an extension): Yaneli, Yenelia, Janelia, Daniela, Janelle. If the heard name is close to a staff name but ambiguous, ask once: "Did you mean Viola, Brian, Angel, Jose, or Yanelia?" before routing. Never route on a name you are not at least reasonably confident of.
@@ -3970,6 +4403,12 @@ function officeHandoffLine_(session, isSpanish, nowMs, opts) {
   const whoEs = viola ? 'Viola' : 'el equipo';
   const hoursEn = opts.includeHours ? (' ' + formatHoursStatement_(property.hours || '', 'en')) : '';
   const hoursEs = opts.includeHours ? (' ' + formatHoursStatement_(property.hours_es || property.hours || '', 'es')) : '';
+  // D-20261201-02 D: office open = the number and extension one every time, then the message offer.
+  const extLine = humanExtLine_(session, isSpanish, nowMs);
+  if (extLine) {
+    if (isSpanish) return 'Claro. ' + status + hoursEs + ' ' + extLine + ' O, si prefiere, le tomo un mensaje para ' + whoEs + '. ¿Me puede dar su nombre y decirme de qué se trata?';
+    return 'Of course. ' + status + hoursEn + ' ' + extLine + " Or I can take a message for " + whoEn + ". What's your first name, and what's it about?";
+  }
   if (isSpanish) {
     return 'Claro. Puedo tomarle un mensaje para ' + whoEs + '. ' + status + hoursEs + ' ¿Me puede dar su nombre y decirme de qué se trata?';
   }
@@ -3983,6 +4422,11 @@ function officeSecondAskLine_(session, isSpanish, nowMs) {
   const viola = messageForViola_(session);
   const status = officeStatusLine_(session, isSpanish, nowMs);
   const named = !!loopGuardCapturedName_(session) || !nameAskAllowed_(session);   // D-20261127-04 cap
+  const extLine = humanExtLine_(session, isSpanish, nowMs);   // D-20261201-02 D: every time while the office is open
+  if (extLine) {
+    if (isSpanish) return status + ' ' + extLine + ' O le tomo el mensaje ahora mismo para que ' + (viola ? 'Viola' : 'el equipo') + ' le devuelva la llamada. ' + (named ? '¿Qué desea que le diga' + (viola ? ' a Viola' : ' al equipo') + '?' : '¿Me puede dar su nombre?');
+    return status + ' ' + extLine + " Or I'll take your message right now so " + (viola ? 'Viola' : 'the team') + ' can call you back. ' + (named ? 'What would you like me to tell ' + (viola ? 'Viola' : 'them') + '?' : 'Can I get your first name?');
+  }
   if (isSpanish) {
     return status + ' Le tomo el mensaje ahora mismo para que ' + (viola ? 'Viola' : 'el equipo') + ' le devuelva la llamada. ' + (named ? '¿Qué desea que le diga' + (viola ? ' a Viola' : ' al equipo') + '?' : '¿Me puede dar su nombre?');
   }
@@ -5814,6 +6258,20 @@ async function postLeadToDashboard(session) {
     summary = 'SPAM (robocall, sales pitch or scam). Not a sales lead. No callback needed.\n' + summary;
     ai_action_final = 'SPAM: no follow-up needed. Not a sales lead.';
   }
+  // D-20261201-02 E: vendor, sales and test calls are tagged (status vendor, or test), never left as a new lead.
+  // 'vendor' and 'test' are existing statuses that every automatic lead text already skips.
+  let bizCall = null;
+  if (NONLEAD_TAG_ON_ && !nonLead && leadStatus === 'new' && !isMaintenanceCall(session.conversation, {})) {
+    bizCall = nonLeadBusinessCall_(session.conversation);
+    if (bizCall) {
+      leadStatus = bizCall.kind === 'test' ? 'test' : VENDOR_LEAD_STATUS_;
+      const tag = bizCall.kind === 'test' ? 'TEST CALL' : (bizCall.kind === 'sales' ? 'SALES CALL' : 'VENDOR CALL');
+      summary = 'NON-LEAD (' + bizCall.label + ', D-20261201-02). ' + tag + '. Not a sales lead. No lead texts.\n' + summary;
+      const restB = String(ai_action_final || '').replace(/^\s*(CALLBACK REQUESTED:|NON-LEAD[^:]*:)\s*/i, '');
+      ai_action_final = ('NON-LEAD (' + tag.toLowerCase() + '): not a sales lead. ' + (bizCall.kind === 'vendor' ? 'Pass the message to the office. ' : '') + restB).trim().substring(0, 240);
+      console.log('Non-lead call tagged (D-20261201-02 E): ' + bizCall.kind);
+    }
+  }
   // D-20261120-13: flag housing program or caseworker referrals for staff. Status stays 'new' (a lead).
   if (!nonLead && !isMaintenanceCall(session.conversation, {}) && housingReferralCall_(session.conversation)) {
     summary = 'HOUSING PROGRAM REFERRAL (caller is a housing authority, housing program or caseworker; their client is the prospect).\n' + summary;
@@ -5832,6 +6290,7 @@ async function postLeadToDashboard(session) {
   let fallbackAiSummary = null;
   const fbFields = aiFallbackLeadFields_(session);
   if (fbFields) {
+    if (bizCall) { leadStatus = 'new'; summary = summary.replace(/^NON-LEAD \([^\n]*D-20261201-02\)[^\n]*\n/, ''); }   // AI fallback: never auto-tagged
     if (fbFields.name) callerName = fbFields.name;
     if (fbFields.phone) storedPhone = fbFields.phone;
     if (leadStatus === SPAM_LEAD_STATUS) {
@@ -5858,6 +6317,14 @@ async function postLeadToDashboard(session) {
     if (WAITLIST_STATUS_ON_ && leadStatus === 'new') leadStatus = 'waitlist';
     console.log('Waitlist request flagged (D-20261127-04): ' + wlTag.action);
   }
+
+  // D-20261201-02 A: features the caller asked about that are not on the verified list, for staff to confirm.
+  const featTag = (!fbFields && leadStatus === 'new' && !nonLead) ? featureLeadTag_(session) : null;
+  if (featTag) {
+    summary = featTag.notes + summary;
+    ai_action_final = (String(ai_action_final || '').trim() + ' ' + featTag.action).trim().substring(0, 240);
+  }
+  if (session.applyTextedNow) summary = 'APPLICATION LINK TEXTED on the apply question (D-20261201-02 C).\n' + summary;
 
   if (ai_summary)      console.log(`Call summary: ${ai_summary.substring(0, 100)}...`);
   if (ai_action_final) console.log(`Call action: ${ai_action_final}`);
@@ -6419,6 +6886,9 @@ async function finishLeoTurn_(session, ws, fullResponse, text) {
   console.log(`AI said: ${spoken}`);
   if (toVoice !== spoken) console.log(`AI voiced: ${toVoice}`);
 
+  // D-20261201-02 C: the caller asked how to apply, so the application link goes out now (once per call).
+  await maybeSendApplyNow_(session, text);
+
   // Detect and send SMS links (tour checked FIRST)
   const intent = detectSmsIntent(fullResponse);
   if (intent && !session.sent.includes(intent) && session.from) {
@@ -6435,7 +6905,7 @@ async function finishLeoTurn_(session, ws, fullResponse, text) {
       if (intent === 'tour') {
         await sendSms(from, to, `Here's the link to book your tour at ${property.name}:\n${tourLinkFor_(property, session.isSpanish)}\n\nWe look forward to seeing you! Reply STOP to unsubscribe.`);
       } else if (intent === 'apply') {
-        await sendSms(from, to, `Here's your application link for ${property.name}:\n${property.apply_link || APPLY_LINK}\n\nOnce submitted, our leasing team will follow up with you. Reply STOP to unsubscribe.`);
+        await sendSms(from, to, APPLY_TEXT_NOW_ON_ ? applySmsBody_(property, !!session.isSpanish) : `Here's your application link for ${property.name}:\n${property.apply_link || APPLY_LINK}\n\nOnce submitted, our leasing team will follow up with you. Reply STOP to unsubscribe.`);   // D-20261201-02 C
       } else if (intent === 'portal') {
         await sendSms(from, to, `Here's your Tenant Web Access portal:\n${TENANT_PORTAL}\n\nFor maintenance emergencies call ${MAINTENANCE_EMERGENCY}. Reply STOP to unsubscribe.`);
       }
@@ -6759,7 +7229,7 @@ fastify.register(async function(fastify) {
 
           // D-20261125-07: phone tour tools (Railway LEO_TOUR_TOOLS=1). Off = the stream path below, unchanged.
           if (leoTourToolsOn_()) {
-            const systemForTurn = session.conversation[0].content + buildTurnSystemHints(session.conversation, { isSpanish: session.isSpanish, property: session.property });
+            const systemForTurn = session.conversation[0].content + buildTurnSystemHints(session.conversation, { isSpanish: session.isSpanish, property: session.property, from: session.from });
             const handle = { aborted: false, abort() {
               if (this.aborted) return;
               this.aborted = true;
@@ -6796,7 +7266,7 @@ fastify.register(async function(fastify) {
           try {
             let fullResponse = '';
             let aborted = false;
-            let systemForTurn = session.conversation[0].content + buildTurnSystemHints(session.conversation, { isSpanish: session.isSpanish, property: session.property });
+            let systemForTurn = session.conversation[0].content + buildTurnSystemHints(session.conversation, { isSpanish: session.isSpanish, property: session.property, from: session.from });
             if (simulateAiFailure_()) throw new Error('simulated AI failure (LEO_SIMULATE_AI_FAILURE, staging only)');
             const stream = anthropic.messages.stream({
               model: 'claude-haiku-4-5-20251001',
