@@ -41,7 +41,7 @@ module.exports = {
   commitAssistantReply, buildTurnSystemHints, buildSystemPrompt, PROPERTIES, DEFAULT_CONTENT, postLeadToDashboard, finishLeoTurn_,
   officeHandoffLine_, officeSecondAskLine_, nonLeadBusinessCall_, callerApplyAsk_, applyLinkFor_, offerCounts_, repeatQuestionInfo_,
   featureQuestionTerms_, enforceFeatureNoGuess_, enforceOfferCap_,
-  FEATURE_CONFIRM_EN_, FEATURE_CONFIRM_ES_, OFFER_CAP_MESSAGE_EN_, OFFER_CAP_MESSAGE_ES_,
+  FEATURE_CONFIRM_EN_, FEATURE_CONFIRM_ES_, FEATURE_UNFURNISHED_EN_, FEATURE_UNFURNISHED_ES_, FEATURE_NO_DISHWASHER_EN_, FEATURE_NO_DISHWASHER_ES_, OFFER_CAP_MESSAGE_EN_, OFFER_CAP_MESSAGE_ES_,
 };
 `);
   try { delete require.cache[tmp]; return require(tmp); }
@@ -54,7 +54,7 @@ const quiet = console.log; const quietErr = console.error; const quietWarn = con
 console.log = () => {}; console.error = () => {}; console.warn = () => {};
 const on = loadHelpers(Object.assign({ LEO_OFFICE_HOLIDAYS: '' }, ALL_ON));
 const off = loadHelpers({ LEO_OFFICE_HOLIDAYS: '' });
-const ws2 = loadHelpers(Object.assign({ LEO_OFFICE_HOLIDAYS: '', LEO_HUMAN_EXT_WINDSONG: 'two', LEO_APPLY_PRESELECT: 'false' }, ALL_ON));
+const ws2 = loadHelpers(Object.assign({ LEO_OFFICE_HOLIDAYS: '', LEO_HUMAN_EXT_WINDSONG: 'one', LEO_APPLY_PRESELECT: 'false' }, ALL_ON));
 console.log = quiet; console.error = quietErr; console.warn = quietWarn;
 
 const prop = (api, key) => Object.values(api.PROPERTIES).find(p => p.key === key);
@@ -75,32 +75,60 @@ const t200162 = [
 ];
 
 // ---------------- A ----------------
-test('A EN: "is there a bed in there" gets the verified-list hint (200162 shape)', () => {
+test('A EN: "is there a bed in there" gets the verified-list hint with the unfurnished fact (200162 shape)', () => {
   const h = on.buildTurnSystemHints([{ role: 'system', content: 'x' }, U('Do they have a bed in there?')], { property: prop(on, 'nmfa'), isSpanish: false });
   assert.match(h, /D-20261201-02 A/);
   assert.match(h, /ceiling fans/);
+  assert.ok(h.includes(on.FEATURE_UNFURNISHED_EN_), h);
+  assert.ok(h.includes(on.FEATURE_NO_DISHWASHER_EN_), h);
   assert.ok(h.includes(on.FEATURE_CONFIRM_EN_));
+  assert.doesNotMatch(h, /Never say a home is furnished or unfurnished/);
 });
-test('A EN: an invented bed frame and mattress is replaced by the confirm line', () => {
+test('A EN: an invented bed frame and mattress is replaced by the verified unfurnished line (Jenea Dec 1)', () => {
   const s = S(on, [U('Do they have a bed in there?')]);
   const out = commit(on, s, "The one bedroom has a bed frame and mattress in it, or comes unfurnished — that's a great question for our leasing team when you tour. Is it okay if I text you the tour link?");
-  assert.ok(out.includes(on.FEATURE_CONFIRM_EN_), out);
-  assert.doesNotMatch(out, /mattress|unfurnished|bed frame|—/);
+  assert.ok(out.startsWith(on.FEATURE_UNFURNISHED_EN_), out);
+  assert.doesNotMatch(out, /bed frame|has a|—/);
+  assert.ok(!out.includes(on.FEATURE_CONFIRM_EN_), out);
+  assert.notEqual(s.featureConfirmNeeded, true);
 });
-test('A EN: "standard kitchen appliances" at NMF is not verified, so it is replaced; dishwasher deflection too', () => {
+test('A EN: "standard kitchen appliances" at NMF still goes to the team; a dishwasher deflection gets "no dishwasher"', () => {
   const s = S(on, [U('Do you have an ice box?')]);
   assert.ok(commit(on, s, 'The one bedroom comes with standard kitchen appliances. Our leasing team can show you when you tour.').includes(on.FEATURE_CONFIRM_EN_));
   const s2 = S(on, [U('And a dishwasher?')]);
   const out2 = commit(on, s2, "Our leasing team will walk you through all the appliances, including whether there's a dishwasher, when you come see the one bedroom.");
-  assert.equal(out2, on.FEATURE_CONFIRM_EN_);
+  assert.equal(out2, on.FEATURE_NO_DISHWASHER_EN_);
 });
-test('A ES: "amueblado" guess replaced by the formal Spanish confirm line', () => {
+test('A EN: plain true answers pass unchanged at NMF and WindSong (unfurnished, no dishwasher)', () => {
+  for (const key of ['nmfa', 'windsong']) {
+    for (const t of [on.FEATURE_UNFURNISHED_EN_, on.FEATURE_NO_DISHWASHER_EN_, "No, the homes don't come furnished, and there is no dishwasher.", 'The apartments are unfurnished and do not have a dishwasher.']) {
+      const s = S(on, [U('Is it furnished? Is there a dishwasher?')], { property: prop(on, key) });
+      assert.equal(commit(on, s, t), t, key + ': ' + t);
+    }
+  }
+});
+test('A EN: "it comes furnished" or "has a dishwasher" is corrected at both properties', () => {
+  for (const key of ['nmfa', 'windsong']) {
+    const s = S(on, [U('Does it come furnished?')], { property: prop(on, key) });
+    assert.equal(commit(on, s, 'Yes, it comes fully furnished.'), on.FEATURE_UNFURNISHED_EN_, key);
+    const s2 = S(on, [U('Is there a dishwasher?')], { property: prop(on, key) });
+    assert.equal(commit(on, s2, 'Yes, every kitchen has a dishwasher. Would you like to come see it?'), on.FEATURE_NO_DISHWASHER_EN_ + ' Would you like to come see it?', key);
+  }
+});
+test('A ES: "amueblado" guess replaced by the formal Spanish unfurnished line; true answers kept', () => {
   const s = S(on, [U('¿El departamento está amueblado?')], { isSpanish: true });
   const h = on.buildTurnSystemHints(s.conversation, { property: s.property, isSpanish: true });
   assert.match(h, /aire acondicionado y calefacción central/);
+  assert.ok(h.includes(on.FEATURE_UNFURNISHED_ES_), h);
   const out = commit(on, s, 'Sí, viene amueblado con cama y colchón. ¿Le gustaría programar una visita?');
-  assert.ok(out.includes(on.FEATURE_CONFIRM_ES_), out);
+  assert.ok(out.startsWith(on.FEATURE_UNFURNISHED_ES_), out);
   assert.doesNotMatch(out, /amueblado con cama/);
+  for (const key of ['nmfa', 'windsong']) {
+    const w = S(on, [U('¿Tiene lavaplatos?')], { isSpanish: true, property: prop(on, key) });
+    assert.equal(commit(on, w, 'Sí, tiene lavaplatos.'), on.FEATURE_NO_DISHWASHER_ES_, key);
+    for (const t of [on.FEATURE_UNFURNISHED_ES_, on.FEATURE_NO_DISHWASHER_ES_, 'No, los departamentos no vienen amueblados y no tienen lavaplatos.']) assert.equal(commit(on, S(on, [U('¿Está amueblado?')], { isSpanish: true, property: prop(on, key) }), t), t, key + ': ' + t);
+  }
+  assert.doesNotMatch(on.FEATURE_UNFURNISHED_ES_ + on.FEATURE_NO_DISHWASHER_ES_, /\b(tú|puedes|quieres)\b/);
 });
 test('A: verified features are kept (NMF ceiling fans, WindSong stainless steel appliances)', () => {
   const s = S(on, [U('Does it have ceiling fans?')]);
@@ -118,14 +146,17 @@ test('A: Section 8 and HOME Inc. sentence is never changed', () => {
   const t = 'We do work with Section 8 vouchers and HOME Inc., which can make a real difference.';
   assert.equal(commit(on, s, t), t);
 });
-test('A: lead notes flag the unverified features asked about (dishwasher, bed)', async () => {
+test('A: lead notes flag only the unverified features asked about (microwave, ice box), not bed or dishwasher', async () => {
   posted.length = 0;
-  const s = S(on, [U('How much is the one bedroom?'), A('It is one thousand, three hundred dollars.'), U('Do they have a bed in there?'), A(on.FEATURE_CONFIRM_EN_), U('Dishwasher?'), A(on.FEATURE_CONFIRM_EN_)]);
+  const s = S(on, [U('How much is the one bedroom?'), A('It is one thousand, three hundred dollars.'), U('Do they have a bed in there?'), A(on.FEATURE_UNFURNISHED_EN_), U('Dishwasher?'), A(on.FEATURE_NO_DISHWASHER_EN_), U('Is there a microwave?'), A(on.FEATURE_CONFIRM_EN_), U('And an ice box?'), A(on.FEATURE_CONFIRM_EN_)]);
   await silent(() => on.postLeadToDashboard(s));
   const b = posted[posted.length - 1].body;
-  assert.match(b.summary, /^FEATURE QUESTION \(team to confirm, D-20261201-02 A\): caller asked about bed, dishwasher/);
-  assert.match(b.ai_action, /Confirm unit features asked about: bed, dishwasher\./);
+  assert.match(b.summary, /^FEATURE QUESTION \(team to confirm, D-20261201-02 A\): caller asked about microwave, ice box\./);
+  assert.match(b.ai_action, /Confirm unit features asked about: microwave, ice box\./);
   assert.equal(b.status, 'new');
+  posted.length = 0;
+  await silent(() => on.postLeadToDashboard(S(on, [U('Is it furnished?'), A(on.FEATURE_UNFURNISHED_EN_), U('Dishwasher?'), A(on.FEATURE_NO_DISHWASHER_EN_)])));
+  assert.doesNotMatch(posted[posted.length - 1].body.summary || '', /FEATURE QUESTION/);
 });
 test('A off: same reply passes unchanged, no hint', () => {
   const s = S(off, [U('Do they have a bed in there?')]);
@@ -269,12 +300,19 @@ test('D: office closed keeps the message-first line (no extension)', () => {
   assert.doesNotMatch(on.officeHandoffLine_(s, false, CLOSED), /extension/);
   assert.match(on.officeHandoffLine_(s, false, CLOSED), /Right now the office is closed/);
 });
-test('D: WindSong uses extension one by default; LEO_HUMAN_EXT_WINDSONG=two switches only WindSong', () => {
+test('D: WindSong callers get extension two (Jenea Dec 1), EN and ES, first and second ask; NMF stays extension one', () => {
   const w = S(on, [U('Real person please')], { property: prop(on, 'windsong') });
-  assert.match(on.officeHandoffLine_(w, false, OPEN), /extension one/);
+  assert.match(on.officeHandoffLine_(w, false, OPEN), /two nine two eight, extension two\./);
+  assert.match(on.officeSecondAskLine_(w, false, OPEN), /extension two/);
+  const we = S(on, [U('Quiero hablar con una persona')], { property: prop(on, 'windsong'), isSpanish: true });
+  assert.match(on.officeHandoffLine_(we, true, OPEN), /extensión dos\./);
+  assert.match(on.officeSecondAskLine_(we, true, OPEN), /extensión dos/);
+  assert.match(on.buildSystemPrompt(prop(on, 'windsong'), on.DEFAULT_CONTENT), /extension two \(Spanish: extensión dos\)/);
+  assert.match(on.officeHandoffLine_(S(on, []), false, OPEN), /extension one\./);
+  assert.match(on.buildSystemPrompt(prop(on, 'nmfa'), on.DEFAULT_CONTENT), /extension one \(Spanish: extensión uno\)/);
+  // LEO_HUMAN_EXT_WINDSONG=one puts WindSong back on extension one.
   const w2 = S(ws2, [U('Real person please')], { property: prop(ws2, 'windsong') });
-  assert.match(ws2.officeHandoffLine_(w2, false, OPEN), /extension two/);
-  assert.match(ws2.officeHandoffLine_(S(ws2, []), false, OPEN), /extension one/);
+  assert.match(ws2.officeHandoffLine_(w2, false, OPEN), /extension one/);
 });
 test('D: prompt gets the open-hours rule only when D is on; off line is the old one', () => {
   assert.match(on.buildSystemPrompt(prop(on, 'nmfa'), on.DEFAULT_CONTENT), /PERSON REQUESTED WHILE THE OFFICE IS OPEN \(D-20261201-02 D\)/);

@@ -50,6 +50,8 @@ module.exports = {
 }
 const quiet = console.log; console.log = () => {};
 const api = loadHelpers({ LEO_OFFICE_HOLIDAYS: '' });
+// D-20261201-02 option D (Jenea Dec 1: "Yes, during office hours Leo should give ext 1 right away when someone asks for a person").
+const D_EXT1 = String(process.env.LEO_HUMAN_EXT1 || '').trim().toLowerCase() === 'true';
 console.log = quiet;
 
 const NMF = Object.values(api.PROPERTIES).find(p => p.key === 'nmfa');
@@ -177,6 +179,12 @@ test('manager ask plus hours: weekly hours come after the open-now line, name st
 test('manager request: pipeline asks for the name first and says whether the office is open', () => {
   const s = session(NMF);
   const out = run(s, [['I want to speak to a manager', '(model)']], phx(2026, 11, 20, 14, 30));
+  if (D_EXT1) {
+    assert.match(out[0].spoken, /^Of course\. Right now the office is open, until five P M\. You can reach a person on our team at six oh two, nine nine seven, two nine two eight, extension one\. Or I can take a message for the team\./);
+    assert.match(out[0].spoken, /What's your first name, and what's it about\?$/);
+    assert.doesNotMatch(out[0].spoken, /Monday through Friday|Which would you like/);
+    return;
+  }
   assert.match(out[0].spoken, /^Of course\. I can take a message for the team\./);
   assert.match(out[0].spoken, /Right now the office is open, until five P M\./);
   assert.match(out[0].spoken, /What's your first name, and what's it about\?$/);

@@ -1438,7 +1438,7 @@ function officeTurnHints_(conversation, opts) {
 //   C LEO_APPLY_TEXT_NOW=true     an apply question gets the application link texted right away, plus the tour offer
 //                                 (LEO_APPLY_PRESELECT=false keeps the bare locations=2 link)
 //   D LEO_HUMAN_EXT1=true         office open + "talk to a human" = the office number, extension one, every time (EN and ES)
-//                                 (LEO_HUMAN_EXT_WINDSONG=two would send WindSong callers to extension two instead)
+//                                 (WindSong callers get extension two, Jenea Dec 1; LEO_HUMAN_EXT_WINDSONG=one would use one)
 //   E LEO_NONLEAD_TAG=true        vendor, sales and test calls are tagged (status vendor / test), so no lead texts
 // Section 8 and HOME Inc. wording is not touched by any option (Jenea, Dec 1).
 // ============================================================
@@ -1452,7 +1452,9 @@ const NONLEAD_TAG_ON_   = D0102_ON_('LEO_NONLEAD_TAG');
 
 // ---------- A: unit features ----------
 // The verified list is the website's property facts (includes/property-facts-data.php,
-// D-20261119-11, every item checked by Jenea Nov 19 2026). Nothing else counts as known.
+// D-20261119-11, every item checked by Jenea Nov 19 2026). Nothing else counts as known,
+// except two facts Jenea verified on Dec 1 2026 for BOTH properties: "Units are unfurnished and
+// don't have dishwashers". Leo says those plainly (FEATURE_UNFURNISHED_* / FEATURE_NO_DISHWASHER_*).
 const VERIFIED_FEATURES_ = {
   nmfa: {
     home: ['central air and heating', 'ceiling fans', 'walk-in closets', 'linen closets', 'a patio or balcony', 'cable ready'],
@@ -1477,6 +1479,24 @@ const FEATURE_RISK_RE_ = /\b(furnish(ed|ing)?|unfurnished|furniture|bed ?frames?
 const FEATURE_HEDGE_RE_ = /\b(are you asking|asking (about|whether|if)|do you mean|did you mean|se refiere|pregunta (si|por)|confirm|not sure|don'?t (want to )?(guess|know|have)|do not (have|know)|i'?ll (check|ask)|will (check|find out)|no (lo )?s[eé]|no tengo|confirm(e|ar|ara|arle|arlo)|no quiero adivinar|averiguar)\b/;
 const FEATURE_CONFIRM_EN_ = "I don't want to guess on that, so I'll have our team confirm it for you.";
 const FEATURE_CONFIRM_ES_ = 'No quiero adivinar, así que le pido a nuestro equipo que se lo confirme.';
+// Verified Dec 1 2026 (Jenea), NMF and WindSong alike.
+const FEATURE_UNFURNISHED_EN_ = "Our homes are unfurnished, so there's no furniture, bed or mattress.";
+const FEATURE_UNFURNISHED_ES_ = 'Nuestros departamentos no están amueblados, así que no incluyen muebles, cama ni colchón.';
+const FEATURE_NO_DISHWASHER_EN_ = "Our homes don't have a dishwasher.";
+const FEATURE_NO_DISHWASHER_ES_ = 'Nuestros departamentos no tienen lavaplatos.';
+// Words answered by those two facts (normalized text).
+const FEATURE_FURNITURE_WORD_RE_ = /^(furnish(ed|ing)?|unfurnished|furniture|bed ?frames?|mattress(es)?|a bed|beds?( in (there|it))?|couch(es)?|sofas?|dining tables?|amueblad[oa]s?|sin amueblar|muebles|colchon(es)?|camas?)$/;
+const FEATURE_DISHWASHER_WORD_RE_ = /^(dishwashers?|dish washers?|lavaplatos|lavavajillas)$/;
+function featureFactKind_(word) {
+  const w = String(word || '').replace(/\s+/g, ' ').trim();
+  if (FEATURE_FURNITURE_WORD_RE_.test(w)) return 'furniture';
+  if (FEATURE_DISHWASHER_WORD_RE_.test(w)) return 'dishwasher';
+  return '';
+}
+// Spans that state the verified facts the right way round ("unfurnished", "no dishwasher",
+// "don't have a dishwasher", "no están amueblados", "sin muebles"). Removed before checking a sentence.
+const FEATURE_TRUE_NEG_RE_ = /\b(unfurnished|(not|isn't|aren't|don't come|doesn't come|do not come|does not come) furnished|sin amueblar|no (estan|esta|vienen|viene) amueblad[oa]s?)\b|\b(no|without|(don't|doesn't|do not|does not|won't) (have|include|come with)|there's no|there is no|no (tienen|tiene|incluyen|incluye|traen|trae)|sin|ni)\b((?:[\s,]+(?:a|an|any|or|and|un|una|ni|y|o|furniture|beds?|bed ?frames?|mattress(?:es)?|couch(?:es)?|sofas?|dining tables?|dishwashers?|dish washers?|muebles|camas?|colchon(?:es)?|lavaplatos|lavavajillas))+)/g;
+const FEATURE_CLARIFY_RE_ = /\b(are you asking|asking (about|whether|if)|do you mean|did you mean|se refiere|pregunta (si|por))\b/;
 
 function featureFlat_(text) {
   return normalizeForMatch_(text).replace(/[’']/g, "'");
@@ -1516,9 +1536,12 @@ function featureNoGuessHint_(conversation, opts) {
   const comm = (es ? f.communityEs : f.community).join(', ');
   return '\n\nTHIS TURN ONLY (D-20261201-02 A): the caller asked about a unit or community feature (' + ask.terms.join(', ') + '). ' +
     'The ONLY verified features for this property are. In the home: ' + home + '. In the community: ' + comm + '. ' +
-    'If what they asked about is on that list, say so plainly in one short sentence. ' +
-    'If it is NOT on the list (for example furniture, a bed or mattress, a dishwasher, a washer and dryer in the unit, a microwave, specific kitchen appliances), do NOT guess, do NOT offer two possibilities with "or", and do NOT say it is "standard". Say exactly: "' + (es ? FEATURE_CONFIRM_ES_ : FEATURE_CONFIRM_EN_) + '" ' +
-    'Never say an apartment is furnished or unfurnished. Answer the question first; do not replace the answer with a tour offer.';
+    'Also verified (both properties): the homes are unfurnished (no furniture, bed or mattress) and do not have a dishwasher. ' +
+    'If they asked whether it is furnished, or about furniture, a bed or a mattress, say plainly: "' + (es ? FEATURE_UNFURNISHED_ES_ : FEATURE_UNFURNISHED_EN_) + '" ' +
+    'If they asked about a dishwasher, say plainly: "' + (es ? FEATURE_NO_DISHWASHER_ES_ : FEATURE_NO_DISHWASHER_EN_) + '" ' +
+    'If what they asked about is on the list, say so plainly in one short sentence. ' +
+    'If it is NOT on the list (for example a washer and dryer in the unit, a microwave, specific kitchen appliances), do NOT guess, do NOT offer two possibilities with "or", and do NOT say it is "standard". Say exactly: "' + (es ? FEATURE_CONFIRM_ES_ : FEATURE_CONFIRM_EN_) + '" ' +
+    'Never say a home is furnished or has a dishwasher. Answer the question first; do not replace the answer with a tour offer.';
 }
 // Model-path backstop: a sentence that states an unverified feature as fact is replaced by the confirm line (once).
 function enforceFeatureNoGuess_(text, session, opts) {
@@ -1531,23 +1554,36 @@ function enforceFeatureNoGuess_(text, session, opts) {
   const es = !!(opts.isSpanish || (session && session.isSpanish));
   const confirm = es ? FEATURE_CONFIRM_ES_ : FEATURE_CONFIRM_EN_;
   const parts = String(text || '').split(/(?<=[.!?])\s+|\s+[—–]\s+|;\s+/);
-  let replaced = false;
+  const factLine = { furniture: es ? FEATURE_UNFURNISHED_ES_ : FEATURE_UNFURNISHED_EN_, dishwasher: es ? FEATURE_NO_DISHWASHER_ES_ : FEATURE_NO_DISHWASHER_EN_ };
+  let replaced = false, confirmUsed = false;
+  const used = {};
   const out = [];
   for (const p of parts) {
     const flat = featureFlat_(p);
-    const risk = flat.match(FEATURE_RISK_RE_);
+    // "unfurnished", "no dishwasher" and the like are the verified facts: they never count against a sentence.
+    const rest = flat.replace(new RegExp(FEATURE_TRUE_NEG_RE_.source, 'g'), ' ');
+    const words = rest.match(new RegExp(FEATURE_RISK_RE_.source, 'g')) || [];
+    const need = [];
     let bad = false;
-    if (risk && !FEATURE_HEDGE_RE_.test(flat)) {
-      // WindSong may say "stainless steel appliances"; nobody may say furnished, a bed, a dishwasher...
-      const riskWord = risk[0];
-      const allowedHere = allow.test(riskWord) && !/(furnish|furniture|bed|mattress|couch|sofa|dishwasher|washer|dryer|hook|microwave|fridge|refrigerator|stove|oven|range|disposal|amueblad|muebles|colchon|cama|lavaplatos|lavavajillas|lavadora|secadora|refrigerador|estufa|horno|microondas)/.test(riskWord);
-      bad = !allowedHere;
+    for (const riskWord of words) {
+      const kind = featureFactKind_(riskWord);
+      if (kind) {
+        // A wrong claim (furnished, a bed, a dishwasher) gets the verified fact; a clarifying question is fine.
+        if (!FEATURE_CLARIFY_RE_.test(flat) && need.indexOf(kind) === -1) need.push(kind);
+        continue;
+      }
+      if (FEATURE_HEDGE_RE_.test(flat)) continue;
+      // WindSong may say "stainless steel appliances"; nobody may say a washer and dryer, a microwave...
+      const allowedHere = allow.test(riskWord) && !/(washer|dryer|hook|microwave|fridge|refrigerator|stove|oven|range|disposal|lavadora|secadora|refrigerador|estufa|horno|microondas)/.test(riskWord);
+      if (!allowedHere) bad = true;
     }
-    if (bad) { if (!replaced) { out.push(confirm); replaced = true; } continue; }
-    out.push(p);
+    if (!bad && !need.length) { out.push(p); continue; }
+    replaced = true;
+    for (const k of need) if (!used[k]) { out.push(factLine[k]); used[k] = true; }
+    if (bad && !confirmUsed) { out.push(confirm); confirmUsed = true; }
   }
   if (!replaced) return text;
-  if (session) session.featureConfirmNeeded = true;
+  if (session && confirmUsed) session.featureConfirmNeeded = true;
   // Each kept piece reads as its own sentence (a piece after a dash gets a capital and a full stop).
   const tidy = out.map(x => String(x).trim().replace(/^[,;:\s]+/, '')).filter(Boolean)
     .map(x => x.charAt(0).toUpperCase() + x.slice(1))
@@ -1566,6 +1602,7 @@ function featureLeadTag_(session) {
   for (const m of conv) {
     if (!m || m.role !== 'user') continue;
     for (const w of featureQuestionTerms_(m.content || '')) {
+      if (featureFactKind_(w)) continue;   // answered by the Dec 1 verified facts (unfurnished, no dishwasher)
       if (allow.test(w) && !/(furnish|furniture|bed|mattress|couch|sofa|dishwasher|washer|dryer|hook|microwave|fridge|refrigerator|ice ?box|stove|oven|range|disposal|appliance|amueblad|muebles|colchon|cama|lavaplatos|lavavajillas|lavadora|secadora|refrigerador|estufa|horno|microondas|electrodomesticos)/.test(w)) continue;
       const label = w.replace(/^a /, '');
       if (asked.indexOf(label) === -1) asked.push(label);
@@ -1742,7 +1779,8 @@ async function maybeSendApplyNow_(session, callerText) {
 }
 
 // ---------- D: "talk to a human" during office hours ----------
-const HUMAN_EXT_WINDSONG_TWO_ = ['two', '2'].indexOf(String(process.env.LEO_HUMAN_EXT_WINDSONG || '').trim().toLowerCase()) !== -1;
+// Jenea Dec 1 2026: "WindSong callers should get ext 2". LEO_HUMAN_EXT_WINDSONG=one switches WindSong back to extension one.
+const HUMAN_EXT_WINDSONG_TWO_ = ['one', '1'].indexOf(String(process.env.LEO_HUMAN_EXT_WINDSONG || '').trim().toLowerCase()) === -1;
 function humanExtWords_(property) {
   const ws = property && property.key === 'windsong';
   if (ws && HUMAN_EXT_WINDSONG_TWO_) return { en: 'two', es: 'dos' };
@@ -3516,7 +3554,7 @@ RULES
 - NEVER state availability dates.
 - NEVER ask what time or day works for a tour. The caller picks a time from the tour booking link themselves.
 - NEVER send to office unless emergency or caller asks for a person.
-${HUMAN_EXT1_ON_ ? '- PERSON REQUESTED WHILE THE OFFICE IS OPEN (D-20261201-02 D): when the THIS TURN ONLY status line says the office is open right now, every generic ask for a person (talk to a human, a real person, an agent, a manager, someone) gets the office number six oh two, nine nine seven, two nine two eight, extension ' + humanExtWords_(property).en + ' (Spanish: extensión ' + humanExtWords_(property).es + '), in English and in Spanish, EVERY time they ask, then the offer to take a message. This replaces the name-first rule below only while the office is open. Never say you are transferring them.\n' : ''}${NO_GUESS_ON_ ? '- UNIT FEATURES (D-20261201-02 A): never guess what is in a home (furniture, a bed, a mattress, a dishwasher, a washer and dryer, a microwave, other appliances). Only state features from the verified list the THIS TURN ONLY hint gives you. Anything else: say the team will confirm it. Never say a home is furnished or unfurnished.\n' : ''}${OFFER_CAP_ON_ ? '- OFFER LIMIT (D-20261201-02 B): make the same offer (texting the tour link, booking a tour, texting the application link, the waiting list) at most twice per call. After that, answer the question or offer to take a message.\n' : ''}- Person requested (D-20261124-14): ask for their first name and what it is about first, say whether the office is open right now, and take a message for a callback (see TAKE THE MESSAGE above). Give weekly office hours only if the caller asks for hours. NEVER give this AI line (${property.ai_number}) as a way to reach staff - it reaches you, not a person. NEVER tell a caller they can text the office number; that has not been confirmed.
+${HUMAN_EXT1_ON_ ? '- PERSON REQUESTED WHILE THE OFFICE IS OPEN (D-20261201-02 D): when the THIS TURN ONLY status line says the office is open right now, every generic ask for a person (talk to a human, a real person, an agent, a manager, someone) gets the office number six oh two, nine nine seven, two nine two eight, extension ' + humanExtWords_(property).en + ' (Spanish: extensión ' + humanExtWords_(property).es + '), in English and in Spanish, EVERY time they ask, then the offer to take a message. This replaces the name-first rule below only while the office is open. Never say you are transferring them.\n' : ''}${NO_GUESS_ON_ ? '- UNIT FEATURES (D-20261201-02 A): the homes at both properties are unfurnished (no furniture, bed or mattress) and do not have a dishwasher; when asked, say so plainly. Never guess anything else that is in a home (a washer and dryer, a microwave, other appliances). Only state features from the verified list the THIS TURN ONLY hint gives you. Anything else: say the team will confirm it. Never say a home is furnished or has a dishwasher.\n' : ''}${OFFER_CAP_ON_ ? '- OFFER LIMIT (D-20261201-02 B): make the same offer (texting the tour link, booking a tour, texting the application link, the waiting list) at most twice per call. After that, answer the question or offer to take a message.\n' : ''}- Person requested (D-20261124-14): ask for their first name and what it is about first, say whether the office is open right now, and take a message for a callback (see TAKE THE MESSAGE above). Give weekly office hours only if the caller asks for hours. NEVER give this AI line (${property.ai_number}) as a way to reach staff - it reaches you, not a person. NEVER tell a caller they can text the office number; that has not been confirmed.
 - NO TRANSFER: Never say "I am connecting you", "hold on while I transfer", "one moment please" implying transfer, "let me transfer you", "I'll get someone for you", or any phrase that implies a live transfer to a human. Live transfer is not available (Task #100 was rolled back 2026-05-12).
 - STAFF-TO-EXTENSION MAPPING: When a caller asks for a specific person, give the office number with the CORRECT extension AND HOURS for that person, NOT the default of the line they called on. Viola routes to NMFA: "six oh two, nine nine seven, two nine two eight, extension one. ${nmfaStaffHoursEn}" On a Spanish call, after the number give the Spanish hours exactly: "${nmfaStaffHoursEs}" Do not also say "Our hours are" or "El horario de la oficina es" if that string is already a complete sentence. Brian also works at NMFA and routes to the SAME number and extension as Viola: "six oh two, nine nine seven, two nine two eight, extension one," with the same hours as above. Viola is the face of the office and leads leasing. Leasing and resident questions go to Viola. When the caller has NOT asked for anyone by name, offer Viola. Brian handles leasing accounting and collections - balances, payment arrangements and account questions. Brian is still with us: if a caller asks for Brian by name, route to him normally and never say he has left. FELIPA NO LONGER WORKS HERE: if a caller asks for Felipa, do not route to her and do not say why she left - say warmly "Felipa is no longer with us. Viola handles leasing now and can help you with anything Felipa would have," then give Viola's NMFA number and hours (extension one, as above). STEPHANY NO LONGER WORKS HERE: if a caller asks for Stephany (or Stephanie, Stefanie, Estefani, Estefany, or Tiffany), do not route to her, do not give her personal hours, do not say her name, and do not say why she left. Route by the caller's need: leasing and resident questions go to Viola; maintenance goes to Jose. Emergencies stay on the existing Maintenance line, extension three. For leasing or a resident question, take a message for Viola. Say warmly: "${VIOLA_MESSAGE_EN}" If the call is in Spanish, use formal usted: "${VIOLA_MESSAGE_ES}" For maintenance, take a message for Jose. Say warmly: "${JOSE_MESSAGE_EN}" If the call is in Spanish, use formal usted: "${JOSE_MESSAGE_ES}" Ask for their first name if you do not have it, ask what they would like you to tell Viola or Jose, and confirm that the number they are calling from is the best callback number. Then say you will pass the message to that person. Do not invent an extension or transfer number. Angel routes to Windsong: "six oh two, nine nine seven, two nine two eight, extension two. ${windsongStaffHoursEn}" On a Spanish call, after the number give the Spanish hours exactly: "${windsongStaffHoursEs}" Jose routes to Maintenance: "six oh two, nine nine seven, two nine two eight, extension three." Maintenance questions go to Jose. Emergencies stay on the Maintenance line, extension three. Yanelia is still with NMFA. No extension for Yanelia is on file, so never invent one. If a caller asks for Yanelia, take a message for her: ask for their first name if you do not have it, ask what they would like you to tell Yanelia, and confirm that the number they are calling from is the best callback number. Then say you will pass the message to Yanelia. If the call is in Spanish, use formal usted: "Con gusto le tomo el mensaje para Yanelia. ¿Me puede dar su nombre y qué desea que le diga?" You may also give the main office number, six oh two, nine nine seven, two nine two eight, with no extension. For a generic "speak to a person" or manager request with no staff name given (D-20261124-14), ask for their first name and what it is about first, and say whether the office is open right now. Give the weekly hours (${thisStaffHoursEn}; on a Spanish call ${thisStaffHoursEs}) only if the caller asks for hours. After you have the name, continue taking the message. Do not return to the main menu.
 - NAME ALIASES (speech-to-text variants): Speech-to-text routinely mishears staff names. Treat all of these as routing-equivalent to the canonical name. For Felipa (NO LONGER EMPLOYED - do not route; give the departure message from the mapping above, then offer Viola): Salipa, Filipa, Felipe, Falipa, Philippa, Phylipa. For Stephany (NO LONGER EMPLOYED as of 2026-10-26 - do not route; do not say the name or why she left; take a message for Viola on leasing and resident questions, or for Jose on maintenance): Stephanie, Stefanie, Estefani, Estefany, Tiffany. For Viola (NMFA ext 1): Viyola, Violeta, Biola, Fiola, Violet. For Brian (NMFA ext 1, still employed, leasing accounting and collections): Bryan, Brain, Brien, Ryan. For Angel (Windsong ext 2): Anjel, Angie, Angela. For Jose (Maintenance ext 3): José, Joseph, Hose-A, Hosie. For Yanelia (still with NMFA; take a message, do not invent an extension): Yaneli, Yenelia, Janelia, Daniela, Janelle. If the heard name is close to a staff name but ambiguous, ask once: "Did you mean Viola, Brian, Angel, Jose, or Yanelia?" before routing. Never route on a name you are not at least reasonably confident of.
