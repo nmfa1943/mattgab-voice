@@ -1150,6 +1150,8 @@ function ensureResidentClose_(text, session, opts) {
   return out.join(' ');
 }
 
+// D-20261202-01 C switch. Off unless the Railway variable is exactly true. Needs LEO_RESIDENT_CLOSE (on by default) like the other resident checks.
+const RESIDENT_ALREADY_ON_ = String(process.env.LEO_RESIDENT_ALREADY || '').trim().toLowerCase() === 'true';
 function currentResidentCall_(conversation) {
   const raw = callerTurnsText_(conversation);
   if (!raw.trim()) return false;
@@ -1158,7 +1160,9 @@ function currentResidentCall_(conversation) {
   const es = /\b(ya |actualmente )?vivo (ahi|alli|aqui|en north mountain|en windsong|en (su|sus) (propiedad|apartamentos|departamentos))\b(?! en\b| cerca\b| por\b)|\bsoy (residente|inquilin[oa])\b|\b(residente|inquilin[oa]) (actual|de aqui|de ahi)\b|\b(transferirme|cambiarme|mudarme) (a|de) (otro|otra|un|una) (apartamento|departamento|unidad)\b/;
   // D-20261130-03 (lead 200156): "the apartment that I live at", "my unit number",
   // and a yes to Leo's own "are you a current resident" question also count.
-  const residentMore = RESIDENT_CLOSE_ON_ && (RESIDENT_MORE_EN_RE_.test(t) || RESIDENT_MORE_ES_RE_.test(t) || residentAnswerToLeo_(conversation));
+  // D-20261202-01 C (optional, LEO_RESIDENT_ALREADY=true; lead 200173 said "I'm already a resident"): "already / currently / still" between "I'm" and "a resident".
+  const residentAlready = RESIDENT_ALREADY_ON_ && /\b(im|i am|we are|were) (already|currently|actually|still) (a |an )?(current |existing )?(resident|residents|tenant|tenants)\b/.test(t);
+  const residentMore = RESIDENT_CLOSE_ON_ && (RESIDENT_MORE_EN_RE_.test(t) || RESIDENT_MORE_ES_RE_.test(t) || residentAnswerToLeo_(conversation) || residentAlready);
   if (!(en.test(t) || es.test(t) || residentMore)) return false;
   // "I used to live there" / "I lived there" are former residents, handled above.
   if (/\b(used to live|i lived|we lived|ya no vivo|vivia)\b/.test(t) && !/\b(i|we) (already |currently )?live\b|\bvivo\b/.test(t)) return false;
@@ -1177,6 +1181,21 @@ function spamCall_(conversation) {
   return SPAM_STRONG_RE_.test(t) && !SPAM_LEASING_VETO_RE_.test(t);
 }
 
+// D-20261202-01 B (optional, LEO_HUMAN_EXT1_RESIDENT=true, needs LEO_HUMAN_EXT1=true): while the office is open, a resident or other non-lead
+// caller who asks to reach the office or a person, in any wording ("connect me", "put me through", "can I talk to someone"), hears the
+// office number with the extension right away, before any message-taking. After hours nothing is added.
+function residentExt1Hint_(opts) {
+  if (!EXT1_RESIDENT_ON_) return '';
+  opts = opts || {};
+  const fake = { property: opts.property || null, conversation: [], isSpanish: !!opts.isSpanish };
+  const line = humanExtLine_(fake, !!opts.isSpanish, opts.nowMs);
+  if (!line) return '';
+  const status = officeStatusLine_(fake, !!opts.isSpanish, opts.nowMs);
+  return ' (D-20261202-01 B) The office is open right now. If this caller asks to reach the office or a person in ANY wording (connect me, transfer me, put me through, talk to someone, the office, the front desk, Viola), give the office number with the extension FIRST, before taking any message. Say: "' +
+    status + ' ' + line + (opts.isSpanish ? ' O, si prefiere, le tomo un mensaje para Viola.' : ' Or I can take a message for Viola.') +
+    '" Do not say you are transferring them. Never promise to connect them; the number is how they reach a person.';
+}
+
 function nonLeadHint_(conversation, opts) {
   opts = opts || {};
   if (isMaintenanceCall(conversation, { recentUserTurns: 3 })) return '';
@@ -1191,6 +1210,7 @@ function nonLeadHint_(conversation, opts) {
     'Calls like this go to Viola, so take a message for Viola. If you have not already said it, say: "' + msg + '" ' +
     'Then, one question per turn, ask ONLY for what is still missing (NEVER re-ask a name you already have): what they want you to tell Viola, and whether the number they are calling from is the best callback number. ' +
     'When you have it, confirm once: "' + confirm + '" If they ask for a person, give the office line with Viola\'s extension per the STAFF-TO-EXTENSION MAPPING and offer the message.' +
+    residentExt1Hint_(opts) +
     (RESIDENT_CLOSE_ON_ ? ' Do NOT ask prospect questions (bedroom size, move-in date, how they heard about us). To end the call use the RESIDENT CLOSING, not "Looking forward to meeting you".' : '');
 }
 
@@ -1407,11 +1427,12 @@ function officeTurnHints_(conversation, opts) {
   const fakeSession = { property: opts.property || null, conversation: conversation || [], isSpanish: !!opts.isSpanish };
   const norm = normalizeLoopText_(lastUser);
   let out = '';
-  if (officeRequestIntent_(lastUser) && officeLineAlreadyGiven_(conversation || [])) {
+  const intentOpts_ = { property: opts.property || null, nowMs: opts.nowMs };   // D-20261202-01 A (office-number asks only count while open)
+  if (officeRequestIntent_(lastUser, intentOpts_) && officeLineAlreadyGiven_(conversation || [])) {
     out += humanExtLine_(fakeSession, !!opts.isSpanish, opts.nowMs)   // D-20261201-02 D
       ? '\n\nTHIS TURN ONLY (D-20261201-02 D): the caller asked for a person AGAIN and the office is open. Give the office number with the extension again, then offer the message. Do NOT read the weekly hours. Say: "' + officeSecondAskLine_(fakeSession, !!opts.isSpanish, opts.nowMs) + '"'
       : '\n\nTHIS TURN ONLY: the caller asked for a person AGAIN, and you already gave the office number on this call. Do NOT read the office number or the hours again. Go straight to TAKE THE MESSAGE. Say: "' + officeSecondAskLine_(fakeSession, !!opts.isSpanish, opts.nowMs) + '"';
-  } else if (officeRequestIntent_(lastUser)) {
+  } else if (officeRequestIntent_(lastUser, intentOpts_)) {
     const includeHours = officeHoursAsked_(lastUser);
     out += '\n\nTHIS TURN ONLY: the caller asked for a manager or a person. Ask for their first name and what it is about FIRST. Say whether the office is open right now. ' + (includeHours ? 'They also asked about hours, so give the official weekly hours once after the open-now line. ' : 'Do NOT recite office hours unless the caller asks for hours. Do NOT read the weekly hours. ') + 'Say: "' + officeHandoffLine_(fakeSession, !!opts.isSpanish, opts.nowMs, { includeHours: includeHours }) + '"';
   } else if (OFFICE_OPEN_Q_RE_.test(norm)) {
@@ -1448,6 +1469,14 @@ const OFFER_CAP_ON_     = D0102_ON_('LEO_OFFER_CAP');
 const APPLY_TEXT_NOW_ON_ = D0102_ON_('LEO_APPLY_TEXT_NOW');
 const APPLY_PRESELECT_ON_ = APPLY_TEXT_NOW_ON_ && String(process.env.LEO_APPLY_PRESELECT || '').trim().toLowerCase() !== 'false';
 const HUMAN_EXT1_ON_    = D0102_ON_('LEO_HUMAN_EXT1');
+// D-20261202-01 (STAGED, not deployed): ext 1 phrase fix. Both parts live under LEO_HUMAN_EXT1 (nothing changes when it is not true).
+//   A (code ships with the deploy, no new variable): "connect/transfer me to the office", "get me the office", "what is the office number" and
+//     Spanish equivalents now count as a request for a person, so the office-open reply gives the extension (NMFA ext 1, WindSong ext 2).
+//     Off for A only: LEO_HUMAN_EXT1_PHRASES=false. Off for all of D: LEO_HUMAN_EXT1=false.
+//   B (optional, needs its own variable): LEO_HUMAN_EXT1_RESIDENT=true tells the resident / non-lead handler to give the extension line
+//     while the office is open.
+const EXT1_PHRASES_ON_  = HUMAN_EXT1_ON_ && String(process.env.LEO_HUMAN_EXT1_PHRASES || '').trim().toLowerCase() !== 'false';
+const EXT1_RESIDENT_ON_ = HUMAN_EXT1_ON_ && D0102_ON_('LEO_HUMAN_EXT1_RESIDENT');
 const NONLEAD_TAG_ON_   = D0102_ON_('LEO_NONLEAD_TAG');
 
 // ---------- A: unit features ----------
@@ -3554,7 +3583,7 @@ RULES
 - NEVER state availability dates.
 - NEVER ask what time or day works for a tour. The caller picks a time from the tour booking link themselves.
 - NEVER send to office unless emergency or caller asks for a person.
-${HUMAN_EXT1_ON_ ? '- PERSON REQUESTED WHILE THE OFFICE IS OPEN (D-20261201-02 D): when the THIS TURN ONLY status line says the office is open right now, every generic ask for a person (talk to a human, a real person, an agent, a manager, someone) gets the office number six oh two, nine nine seven, two nine two eight, extension ' + humanExtWords_(property).en + ' (Spanish: extensión ' + humanExtWords_(property).es + '), in English and in Spanish, EVERY time they ask, then the offer to take a message. This replaces the name-first rule below only while the office is open. Never say you are transferring them.\n' : ''}${NO_GUESS_ON_ ? '- UNIT FEATURES (D-20261201-02 A): the homes at both properties are unfurnished (no furniture, bed or mattress) and do not have a dishwasher; when asked, say so plainly. Never guess anything else that is in a home (a washer and dryer, a microwave, other appliances). Only state features from the verified list the THIS TURN ONLY hint gives you. Anything else: say the team will confirm it. Never say a home is furnished or has a dishwasher.\n' : ''}${OFFER_CAP_ON_ ? '- OFFER LIMIT (D-20261201-02 B): make the same offer (texting the tour link, booking a tour, texting the application link, the waiting list) at most twice per call. After that, answer the question or offer to take a message.\n' : ''}- Person requested (D-20261124-14): ask for their first name and what it is about first, say whether the office is open right now, and take a message for a callback (see TAKE THE MESSAGE above). Give weekly office hours only if the caller asks for hours. NEVER give this AI line (${property.ai_number}) as a way to reach staff - it reaches you, not a person. NEVER tell a caller they can text the office number; that has not been confirmed.
+${HUMAN_EXT1_ON_ ? '- PERSON REQUESTED WHILE THE OFFICE IS OPEN (D-20261201-02 D): when the THIS TURN ONLY status line says the office is open right now, every generic ask for a person (talk to a human, a real person, an agent, a manager, someone' + (EXT1_PHRASES_ON_ ? ', connect or transfer me to the office, the front desk, or asking for the office number' : '') + ') gets the office number six oh two, nine nine seven, two nine two eight, extension ' + humanExtWords_(property).en + ' (Spanish: extensión ' + humanExtWords_(property).es + '), in English and in Spanish, EVERY time they ask, then the offer to take a message. This replaces the name-first rule below only while the office is open. Never say you are transferring them.\n' : ''}${NO_GUESS_ON_ ? '- UNIT FEATURES (D-20261201-02 A): the homes at both properties are unfurnished (no furniture, bed or mattress) and do not have a dishwasher; when asked, say so plainly. Never guess anything else that is in a home (a washer and dryer, a microwave, other appliances). Only state features from the verified list the THIS TURN ONLY hint gives you. Anything else: say the team will confirm it. Never say a home is furnished or has a dishwasher.\n' : ''}${OFFER_CAP_ON_ ? '- OFFER LIMIT (D-20261201-02 B): make the same offer (texting the tour link, booking a tour, texting the application link, the waiting list) at most twice per call. After that, answer the question or offer to take a message.\n' : ''}- Person requested (D-20261124-14): ask for their first name and what it is about first, say whether the office is open right now, and take a message for a callback (see TAKE THE MESSAGE above). Give weekly office hours only if the caller asks for hours. NEVER give this AI line (${property.ai_number}) as a way to reach staff - it reaches you, not a person. NEVER tell a caller they can text the office number; that has not been confirmed.
 - NO TRANSFER: Never say "I am connecting you", "hold on while I transfer", "one moment please" implying transfer, "let me transfer you", "I'll get someone for you", or any phrase that implies a live transfer to a human. Live transfer is not available (Task #100 was rolled back 2026-05-12).
 - STAFF-TO-EXTENSION MAPPING: When a caller asks for a specific person, give the office number with the CORRECT extension AND HOURS for that person, NOT the default of the line they called on. Viola routes to NMFA: "six oh two, nine nine seven, two nine two eight, extension one. ${nmfaStaffHoursEn}" On a Spanish call, after the number give the Spanish hours exactly: "${nmfaStaffHoursEs}" Do not also say "Our hours are" or "El horario de la oficina es" if that string is already a complete sentence. Brian also works at NMFA and routes to the SAME number and extension as Viola: "six oh two, nine nine seven, two nine two eight, extension one," with the same hours as above. Viola is the face of the office and leads leasing. Leasing and resident questions go to Viola. When the caller has NOT asked for anyone by name, offer Viola. Brian handles leasing accounting and collections - balances, payment arrangements and account questions. Brian is still with us: if a caller asks for Brian by name, route to him normally and never say he has left. FELIPA NO LONGER WORKS HERE: if a caller asks for Felipa, do not route to her and do not say why she left - say warmly "Felipa is no longer with us. Viola handles leasing now and can help you with anything Felipa would have," then give Viola's NMFA number and hours (extension one, as above). STEPHANY NO LONGER WORKS HERE: if a caller asks for Stephany (or Stephanie, Stefanie, Estefani, Estefany, or Tiffany), do not route to her, do not give her personal hours, do not say her name, and do not say why she left. Route by the caller's need: leasing and resident questions go to Viola; maintenance goes to Jose. Emergencies stay on the existing Maintenance line, extension three. For leasing or a resident question, take a message for Viola. Say warmly: "${VIOLA_MESSAGE_EN}" If the call is in Spanish, use formal usted: "${VIOLA_MESSAGE_ES}" For maintenance, take a message for Jose. Say warmly: "${JOSE_MESSAGE_EN}" If the call is in Spanish, use formal usted: "${JOSE_MESSAGE_ES}" Ask for their first name if you do not have it, ask what they would like you to tell Viola or Jose, and confirm that the number they are calling from is the best callback number. Then say you will pass the message to that person. Do not invent an extension or transfer number. Angel routes to Windsong: "six oh two, nine nine seven, two nine two eight, extension two. ${windsongStaffHoursEn}" On a Spanish call, after the number give the Spanish hours exactly: "${windsongStaffHoursEs}" Jose routes to Maintenance: "six oh two, nine nine seven, two nine two eight, extension three." Maintenance questions go to Jose. Emergencies stay on the Maintenance line, extension three. Yanelia is still with NMFA. No extension for Yanelia is on file, so never invent one. If a caller asks for Yanelia, take a message for her: ask for their first name if you do not have it, ask what they would like you to tell Yanelia, and confirm that the number they are calling from is the best callback number. Then say you will pass the message to Yanelia. If the call is in Spanish, use formal usted: "Con gusto le tomo el mensaje para Yanelia. ¿Me puede dar su nombre y qué desea que le diga?" You may also give the main office number, six oh two, nine nine seven, two nine two eight, with no extension. For a generic "speak to a person" or manager request with no staff name given (D-20261124-14), ask for their first name and what it is about first, and say whether the office is open right now. Give the weekly hours (${thisStaffHoursEn}; on a Spanish call ${thisStaffHoursEs}) only if the caller asks for hours. After you have the name, continue taking the message. Do not return to the main menu.
 - NAME ALIASES (speech-to-text variants): Speech-to-text routinely mishears staff names. Treat all of these as routing-equivalent to the canonical name. For Felipa (NO LONGER EMPLOYED - do not route; give the departure message from the mapping above, then offer Viola): Salipa, Filipa, Felipe, Falipa, Philippa, Phylipa. For Stephany (NO LONGER EMPLOYED as of 2026-10-26 - do not route; do not say the name or why she left; take a message for Viola on leasing and resident questions, or for Jose on maintenance): Stephanie, Stefanie, Estefani, Estefany, Tiffany. For Viola (NMFA ext 1): Viyola, Violeta, Biola, Fiola, Violet. For Brian (NMFA ext 1, still employed, leasing accounting and collections): Bryan, Brain, Brien, Ryan. For Angel (Windsong ext 2): Anjel, Angie, Angela. For Jose (Maintenance ext 3): José, Joseph, Hose-A, Hosie. For Yanelia (still with NMFA; take a message, do not invent an extension): Yaneli, Yenelia, Janelia, Daniela, Janelle. If the heard name is close to a staff name but ambiguous, ask once: "Did you mean Viola, Brian, Angel, Jose, or Yanelia?" before routing. Never route on a name you are not at least reasonably confident of.
@@ -4727,6 +4756,42 @@ function nextMessageFlowLine_(session) {
 // person words that must reach the EXISTING office handoff (officeHandoffLine_)
 // instead of the menu. Leo never live-transfers; the handoff gives the office
 // line and offers a message, exactly as before.
+// D-20261202-01 A: extra "reach the office" wording. Input is already normalized (lowercase, no accents or punctuation).
+// Person asks match at any hour (like the older person asks). "Office number" asks only match while the office is open, so
+// after hours they keep the old behavior (the model answers as before).
+const OFFICE_TARGET_EN_ = "(the |your |a )?(leasing office|management office|main office|front desk|office staff|office|receptionist)";
+const OFFICE_NOT_TOPIC_EN_ = "(?! (hours?|address|located|location|open|opens|closed|closes|close|policy|policies|email|fax|website|tour))";
+const EXTRA_CONNECT_EN_ = new RegExp("\\b(connect|transfer|put|patch|forward|route)( me| us)?( through| over)?( to| with| into) " + OFFICE_TARGET_EN_ + "\\b" + OFFICE_NOT_TOPIC_EN_);
+const EXTRA_GET_EN_ = new RegExp("\\bget me " + OFFICE_TARGET_EN_ + "\\b" + OFFICE_NOT_TOPIC_EN_);
+const EXTRA_NEED_EN_ = /\b(i )?(need|want|would like|id like|like) (the |your |a )?(leasing office|management office|front desk|office)( please| now| right now| today)?$/;
+const EXTRA_SPEAK_EN_ = /\b(speak|talk|talking|speaking)( to| with)( to| with)? (the |your )?(front desk|management office|main office|office staff|receptionist)\b/;
+const EXTRA_CONNECT_ES_ = /\b(comuniqueme|comunicame|comunicarme|comunicar|comunique|paseme|pasame|pasarme|pasar|pase|transfierame|transfiereme|transferirme|transferir|transfiera|conecteme|conectame|conectarme|conectar|conecte|pongame|poner|ponga|ponme)( me)?( a| con| en)( la| el)? (oficina|recepcion)\b/;
+const EXTRA_NEED_ES_ = /\b(necesito|quiero|busco) (la |a la )?(oficina|recepcion)$/;
+const OFFICE_NUMBER_ASK_EN_ = [
+  new RegExp("\\b(what is|whats|what s|can i (please )?(get|have)|could i (please )?(get|have)|may i (please )?(get|have)|can you (please )?give me|give me|tell me|i need|i want|i would like|id like|do you have)( the| your| a)?( main| direct| leasing)? (leasing office|management office|front desk|office)( phone| telephone)? (number|phone)\\b"),
+  /\b(number|phone number|phone) (for|to|of) (the |your )?(leasing office|management office|front desk|office)\b(?! (hours?|address))/,
+  /\b(what|which) (number|phone number) (do|can|should) (i|we) (call|use|dial) (to (reach|talk to|speak to|speak with|get) )?(the (leasing )?office|the front desk)\b/,
+  /\bhow (do|can|could) (i|we) (reach|contact|call|get a hold of|get ahold of|get hold of|get in touch with|speak to|speak with|talk to) (the |your )?(leasing office|management office|front desk|office)\b(?! (hours?|address))/,
+];
+const OFFICE_NUMBER_ASK_ES_ = [
+  /\b(numero|telefono|numero de telefono)( de telefono)? (de|para|a) (la |el )?(oficina|recepcion)\b/,
+  /\b(cual es|me da|me puede dar|me podria dar|dame|deme) (el )?(numero|telefono) (de|para|a) (la )?(oficina|recepcion)\b/,
+];
+function officeOpenForIntent_(opts) {
+  try {
+    opts = opts || {};
+    return officeStatusNow_(opts.property || null, opts.nowMs).state === 'open';
+  } catch (e) { return false; }
+}
+function officeExtraAsk_(norm, opts) {
+  if (!norm) return null;
+  if (EXTRA_CONNECT_EN_.test(norm) || EXTRA_GET_EN_.test(norm) || EXTRA_NEED_EN_.test(norm) || EXTRA_SPEAK_EN_.test(norm)) return { spanish: false };
+  if (EXTRA_CONNECT_ES_.test(norm) || EXTRA_NEED_ES_.test(norm)) return { spanish: true };
+  const numEn = OFFICE_NUMBER_ASK_EN_.some(r => r.test(norm));
+  const numEs = !numEn && OFFICE_NUMBER_ASK_ES_.some(r => r.test(norm));
+  if ((numEn || numEs) && officeOpenForIntent_(opts)) return { spanish: numEs };
+  return null;
+}
 function officeRequestIntent_(text, opts) {
   opts = opts || {};
   const norm = normalizeLoopText_(text);
@@ -4752,6 +4817,11 @@ function officeRequestIntent_(text, opts) {
   const esSomeone = /\b(hablar|comunicarme|hable) con (alguien|una persona|la oficina|el personal)\b/;
   if (ask.test(norm) || want.test(norm) || isThere.test(norm) || es.test(norm) || someone.test(norm) || esSomeone.test(norm)) {
     return { intent: 'office', spanish: es.test(norm) || esSomeone.test(norm) };
+  }
+  // D-20261202-01 A (lead 200173): "Connect me to the office." never reached the handoff. Only while LEO_HUMAN_EXT1 is true.
+  if (EXT1_PHRASES_ON_) {
+    const extra = officeExtraAsk_(norm, opts);
+    if (extra) return { intent: 'office', spanish: extra.spanish };
   }
   return null;
 }
@@ -4926,7 +4996,7 @@ function classifyLoopCallerTurn_(session, userText) {
   const g = ensureLoopGuardState_(session);
   const norm = normalizeLoopText_(userText);
   const silence = !norm;
-  const keyword = loopGuardKeywordIntent_(userText, { lastAssistant: lastTurnByRole_(session, 'assistant') });
+  const keyword = loopGuardKeywordIntent_(userText, { lastAssistant: lastTurnByRole_(session, 'assistant'), property: session && session.property, nowMs: loopGuardNow_(session) });
   const slots = detectNewLoopSlots_(session, userText);
   const answered = answersLastLoopQuestion_(session, userText);
   const isRepeat = !!(g.lastCallerNorm && norm && norm === g.lastCallerNorm);
