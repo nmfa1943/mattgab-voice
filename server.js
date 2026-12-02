@@ -6611,7 +6611,7 @@ function leoTwoTimesPromptLines_() {
     '- TWO TIMES FIRST (D-20261202-05): these lines replace the LEASING FLOW lines that offer the tour link first ("When offering tour: ... Is it okay if I text you the link?") and "Always offer the tour link before saying goodbye". When a prospect wants a tour, or is ready for a next step after you helped them, call tour_two_times and offer the two times it gives, in one short line: "I have [when_en of the first] or [when_en of the second]. Which works better for you?" (Spanish: "Tengo [when_es del primero] o [when_es del segundo]. ¿Cuál le queda mejor?"). If it gives only one time, offer that one. Never offer a time the tool did not give.',
     '- When they pick one, get the first name and bedroom size if you do not have them, then READ BACK that ONE time and confirm as below, and book it.',
     '- If neither works, ask which day works better for them and use tour_find_times for that day (offer two times at most). Offer the tour link ONLY if no time works for them, if the tools answer unavailable, or if the caller asks for the link; then follow the tour link rules as usual.',
-    '- BEFORE YOU CLOSE a prospect call with no tour booked, if you have not offered two times yet on this call, offer them first. Never offer tour times to a current resident, a maintenance caller, a vendor or an agency, or to a caller who already said no to a tour. Offer once; if they say no, do not push.',
+    '- BEFORE YOU CLOSE a prospect call with no tour booked, if you have not offered two times yet on this call, offer them first. Never offer tour times to a current resident, a maintenance caller, a vendor or an agency, or to a caller who already said no to a tour. Offer once; if they say no, do not push. The two-times reminder is also skipped in code for those callers, and for a former resident, sales, test or spam caller (D-20261202-06).',
   ];
 }
 
@@ -6636,7 +6636,7 @@ function leoTourStateHint_(session) {
   if (st.found && st.found.length) lines.push('Caller\'s upcoming tours (verified): ' + st.found.map(t => 'tour_ref ' + t.tour_ref + ' = "' + (session.isSpanish ? t.when_es : t.when_en) + '"').join('; ') + '.');
   if (st.booked) lines.push('BOOKED on this call (API ok): "' + (session.isSpanish ? st.booked.when_es : st.booked.when_en) + '". If you have not told the caller yet, tell them now.');
   if (st.cancelled) lines.push('CANCELLED on this call (API ok): "' + (session.isSpanish ? st.cancelled.when_es : st.cancelled.when_en) + '".');
-  if (leoTwoTimesOn_() && !st.booked && !(st.found && st.found.length) && !st.twoOffered && !leoTwoTimesResident_(session)) lines.push('TWO TIMES: you have not offered two tour times on this call yet. For a prospect, call tour_two_times before closing (once; not after a no).');
+  if (leoTwoTimesOn_() && !st.booked && !(st.found && st.found.length) && !st.twoOffered && !leoTwoTimesSkip_(session)) lines.push('TWO TIMES: you have not offered two tour times on this call yet. For a prospect, call tour_two_times before closing (once; not after a no).');
   return lines.join('\n');
 }
 
@@ -6709,10 +6709,24 @@ async function leoTourApi_(payload) {
   }
 }
 
-// D-20261202-05: a resident / maintenance call never gets the two-times nudge (uses the live resident check when this file has it).
-function leoTwoTimesResident_(session) {
-  try { return typeof currentResidentCall_ === 'function' && !!currentResidentCall_((session && session.conversation) || []); } catch (e) { return false; }
+// D-20261202-06: skip the two-times reminder, and refuse tour_two_times, for anyone who is not a leasing prospect.
+// Uses the same live classifiers the rest of Leo uses when this file has them (resident, agency, former tenant,
+// maintenance, vendor / sales / test, spam). Missing helpers just do not match, so a prospect still gets the offer.
+function leoTwoTimesSkip_(session) {
+  try {
+    const conv = (session && session.conversation) || [];
+    if (!conv.some(m => m && m.role === 'user')) return false;
+    if (typeof currentResidentCall_ === 'function' && currentResidentCall_(conv)) return true;
+    if (typeof classifyNonLeadCall_ === 'function' && classifyNonLeadCall_(conv)) return true;
+    if (typeof isMaintenanceCall === 'function' && isMaintenanceCall(conv)) return true;
+    if (typeof residentServiceCall_ === 'function' && residentServiceCall_(conv)) return true;
+    if (typeof nonLeadBusinessCall_ === 'function' && nonLeadBusinessCall_(conv)) return true;
+    if (typeof spamCall_ === 'function' && spamCall_(conv)) return true;
+    return false;
+  } catch (e) { return false; }
 }
+// Kept for D-20261202-05 tests; same result as leoTwoTimesSkip_.
+function leoTwoTimesResident_(session) { return leoTwoTimesSkip_(session); }
 function leoTourAddDays_(ymd, n) { const d = new Date(String(ymd) + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
 // Two real open times from leo-tour-api.php (action slots, the same calendar as the website): A = first open time from 10 AM on, from today
 // before noon or tomorrow after noon (or the first time of the next open day); B = the next open day after A, afternoon from 2 PM when A is a
@@ -6766,6 +6780,7 @@ async function leoTourExec_(session, name, input) {
     }
     if (name === 'tour_two_times') {
       if (!leoTwoTimesOn_()) return { ok: false, error: 'unknown_tool' };
+      if (leoTwoTimesSkip_(session)) return { ok: false, error: 'not_a_prospect' };
       const res = await leoTourTwoTimes_(property, leoTourNowPhx_());
       if (res.ok && res.times.length) { st.offered = res.times; st.twoOffered = true; }
       return res;
