@@ -6522,6 +6522,10 @@ const LEO_TOUR_MAX_STEPS = 4;
 const LEO_TOUR_MODEL = 'claude-haiku-4-5-20251001';
 
 function leoTourToolsOn_() { return LEO_TOUR_TOOLS_FLAG && !!AI_LEAD_KEY; }
+// D-20261202-05: offer TWO specific open tour times first, book the pick, tour link only as the fallback. OFF unless the Railway variable
+// LEO_TWO_TOUR_TIMES=true is set (and LEO_TOUR_TOOLS=1). With it off, every line below runs exactly the D-20261125-07 behaviour.
+const LEO_TWO_TIMES_FLAG = String(process.env.LEO_TWO_TOUR_TIMES || '') === 'true';
+function leoTwoTimesOn_() { return LEO_TWO_TIMES_FLAG && leoTourToolsOn_(); }
 
 function leoTourPropKey_(property) {
   const k = String((property && property.key) || '').toLowerCase();
@@ -6577,21 +6581,38 @@ const LEO_TOUR_TOOL_DEFS = [
     } }
   }
 ];
+const LEO_TOUR_TWO_TIMES_DEF = {
+  name: 'tour_two_times',
+  description: 'D-20261202-05. Get TWO specific OPEN tour times on two different days from the real booking calendar (the first open day from 10 AM on, then the next open day at the other part of the day). Use it for your first tour offer. Returns times (starts_at plus when_en / when_es to speak).',
+  input_schema: { type: 'object', properties: {} }
+};
+function leoTourToolDefs_() { return leoTwoTimesOn_() ? LEO_TOUR_TOOL_DEFS.concat([LEO_TOUR_TWO_TIMES_DEF]) : LEO_TOUR_TOOL_DEFS; }
 
 // Replaces the "you do not have access to the booking system" paragraph when the tools are on.
 const LEO_TOUR_RESCHEDULE_OLD_RE_ = /If the caller says they want to "reschedule," "change my tour,"[\s\S]*?Do not use the deprecated "Feel free to call or text this number anytime" wording\./;
 function leoTourPromptBlock_(property) {
   return [
     'TOUR BOOKING ON THE PHONE (D-20261125-07). You can check open tour times, book a tour, and move or cancel an existing tour on this call with the tour tools. These rules override any line above that says you cannot book or that only the office can reschedule.',
+  ].concat(leoTwoTimesOn_() ? leoTwoTimesPromptLines_() : [
     '- Offer it simply: "I can book a time for you right now, or text you our tour link. Which would you prefer?" If they prefer the link, follow the tour link rules as usual.',
-    '- Times come ONLY from tour_find_times. Never invent, guess or promise a time. Offer two or three times at most. If a day has no times, say why in one short phrase (for example Thanksgiving or Christmas Day, or the office is closed that day) and offer the next open day the tool gave.',
+  ]).concat([
+    '- Times come ONLY from tour_find_times' + (leoTwoTimesOn_() ? ' or tour_two_times' : '') + '. Never invent, guess or promise a time. Offer two or three times at most. If a day has no times, say why in one short phrase (for example Thanksgiving or Christmas Day, or the office is closed that day) and offer the next open day the tool gave.',
     '- Before booking you need the caller\'s first name and the bedroom size. Ask move-in timing if you do not have it yet (the normal PROSPECT INTAKE). Never ask about income, budget, job, credit or background. Never ask about pets; only pass pets if the caller brought them up.',
     '- READ BACK, THEN CONFIRM: before tour_book, say the community, the day, the date and the time from when_en (English) or when_es (Spanish) word for word, and ask "Shall I book that for you?" / "¿Se lo reservo?". Call tour_book with caller_confirmed true ONLY after the caller says yes to that read-back. Same for moving ("Shall I move your tour to ...?") and cancelling ("Shall I cancel your tour on ...?").',
     '- NEVER say a tour is booked, moved or cancelled until the tool answers ok:true. If the tool answers confirm_first, read the time back and ask. If it answers slot_taken, say that time was just taken and offer the alternatives it gave. If it answers has_existing, tell them they already have a tour at that time (when_en / when_es) and offer to move it. If it answers unavailable, stopped or error, do not retry: offer to text the tour link or give the office number ' + ((property && property.phone) || '') + '.',
     '- After ok:true for a booking, say: "You\'re all set. Your tour at [community] is [when]. It\'s a quick ten-minute tour. We look forward to seeing you." (Spanish: "Listo. Su recorrido en [comunidad] es [when_es]. Es un recorrido rápido de diez minutos. Le esperamos.") Then continue: ask how they heard about us if not asked yet, then "Is there anything else I can help you with?"',
     '- EXISTING TOUR (reschedule, change, cancel, "I already have a tour"): ask only for the first name the tour is under, then call tour_find_booking. The caller ID of this call is checked automatically; never ask for or read a phone number. If it answers not_verified, say: "I couldn\'t find a tour under that name for the number you\'re calling from. Our office can look it up for you at ' + ((property && property.phone) || '') + '." Do not say whether a tour exists.',
     '- Never say tour_ref, starts_at or any id out loud. Speak times only from when_en / when_es. In Spanish, use when_es exactly.',
-  ].join('\n');
+  ]).join('\n');
+}
+
+function leoTwoTimesPromptLines_() {
+  return [
+    '- TWO TIMES FIRST (D-20261202-05): these lines replace the LEASING FLOW lines that offer the tour link first ("When offering tour: ... Is it okay if I text you the link?") and "Always offer the tour link before saying goodbye". When a prospect wants a tour, or is ready for a next step after you helped them, call tour_two_times and offer the two times it gives, in one short line: "I have [when_en of the first] or [when_en of the second]. Which works better for you?" (Spanish: "Tengo [when_es del primero] o [when_es del segundo]. ¿Cuál le queda mejor?"). If it gives only one time, offer that one. Never offer a time the tool did not give.',
+    '- When they pick one, get the first name and bedroom size if you do not have them, then READ BACK that ONE time and confirm as below, and book it.',
+    '- If neither works, ask which day works better for them and use tour_find_times for that day (offer two times at most). Offer the tour link ONLY if no time works for them, if the tools answer unavailable, or if the caller asks for the link; then follow the tour link rules as usual.',
+    '- BEFORE YOU CLOSE a prospect call with no tour booked, if you have not offered two times yet on this call, offer them first. Never offer tour times to a current resident, a maintenance caller, a vendor or an agency, or to a caller who already said no to a tour. Offer once; if they say no, do not push.',
+  ];
 }
 
 function leoTourSystemPrompt_(system, session) {
@@ -6615,6 +6636,7 @@ function leoTourStateHint_(session) {
   if (st.found && st.found.length) lines.push('Caller\'s upcoming tours (verified): ' + st.found.map(t => 'tour_ref ' + t.tour_ref + ' = "' + (session.isSpanish ? t.when_es : t.when_en) + '"').join('; ') + '.');
   if (st.booked) lines.push('BOOKED on this call (API ok): "' + (session.isSpanish ? st.booked.when_es : st.booked.when_en) + '". If you have not told the caller yet, tell them now.');
   if (st.cancelled) lines.push('CANCELLED on this call (API ok): "' + (session.isSpanish ? st.cancelled.when_es : st.cancelled.when_en) + '".');
+  if (leoTwoTimesOn_() && !st.booked && !(st.found && st.found.length) && !st.twoOffered && !leoTwoTimesResident_(session)) lines.push('TWO TIMES: you have not offered two tour times on this call yet. For a prospect, call tour_two_times before closing (once; not after a no).');
   return lines.join('\n');
 }
 
@@ -6687,6 +6709,45 @@ async function leoTourApi_(payload) {
   }
 }
 
+// D-20261202-05: a resident / maintenance call never gets the two-times nudge (uses the live resident check when this file has it).
+function leoTwoTimesResident_(session) {
+  try { return typeof currentResidentCall_ === 'function' && !!currentResidentCall_((session && session.conversation) || []); } catch (e) { return false; }
+}
+function leoTourAddDays_(ymd, n) { const d = new Date(String(ymd) + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+// Two real open times from leo-tour-api.php (action slots, the same calendar as the website): A = first open time from 10 AM on, from today
+// before noon or tomorrow after noon (or the first time of the next open day); B = the next open day after A, afternoon from 2 PM when A is a
+// morning, otherwise morning from 10 AM (or that day's first time); last resort a time on A's day at least an hour after A.
+async function leoTourTwoTimes_(property, now) {
+  const hour = Number(String((now && now.hm) || '00:00').slice(0, 2));
+  const d1 = hour < 12 ? now.ymd : leoTourAddDays_(now.ymd, 1);
+  const r1 = await leoTourApi_({ action: 'slots', property, date: d1, part: '', after: '10:00' });
+  if (!r1 || r1.ok === false) return { ok: false, error: 'unavailable' };
+  const has1 = Array.isArray(r1.slots) && r1.slots.length > 0;
+  const dayA = has1 ? r1.date : (r1.next && r1.next.date);
+  const listA = has1 ? r1.slots : ((r1.next && r1.next.slots) || []);
+  if (!dayA || !listA.length) return { ok: true, times: [], reason: 'none_open' };
+  const a = listA[0];
+  const morning = String(a.starts_at).slice(11, 16) < '12:00';
+  const r2 = await leoTourApi_({ action: 'slots', property, date: leoTourAddDays_(dayA, 1), part: morning ? 'afternoon' : 'morning', after: morning ? '14:00' : '10:00' });
+  let b = null;
+  if (r2 && r2.ok !== false) b = (Array.isArray(r2.slots) && r2.slots[0]) || (r2.next && Array.isArray(r2.next.slots) && r2.next.slots[0]) || null;
+  const ms = x => Date.parse(String(x.starts_at).replace(' ', 'T') + 'Z');
+  if (!b) b = listA.find(x => ms(x) - ms(a) >= 3600000) || listA[1] || null;
+  const out = x => ({ starts_at: x.starts_at, when_en: x.when_en, when_es: x.when_es });
+  return { ok: true, times: b ? [out(a), out(b)] : [out(a)] };
+}
+// D-20261202-05: Leo's line before the caller's yes named two offered times on different days ("Thursday ... or Friday ..."): a bare yes is not
+// a pick, so the booking waits for a read-back of the one time.
+function leoTourPrevNamesOtherOffer_(session, startsAt) {
+  const st = (session && session.tourState) || {};
+  const conv = (session && session.conversation) || [];
+  let prev = null;
+  for (let i = conv.length - 2; i >= 0; i--) { if (conv[i].role === 'assistant') { prev = conv[i]; break; } if (conv[i].role === 'user') break; }
+  if (!prev) return false;
+  const day = String(startsAt || '').slice(0, 10);
+  return (st.offered || []).some(o => String(o.starts_at).slice(0, 10) !== day && leoTourReadBackHas_(prev.content, o.starts_at));
+}
+
 // Runs one tool call. Returns the object handed back to the model. Never throws.
 async function leoTourExec_(session, name, input) {
   input = input || {};
@@ -6703,9 +6764,15 @@ async function leoTourExec_(session, name, input) {
       if (offered.length) st.offered = offered;
       return res;
     }
+    if (name === 'tour_two_times') {
+      if (!leoTwoTimesOn_()) return { ok: false, error: 'unknown_tool' };
+      const res = await leoTourTwoTimes_(property, leoTourNowPhx_());
+      if (res.ok && res.times.length) { st.offered = res.times; st.twoOffered = true; }
+      return res;
+    }
     if (name === 'tour_book') {
       if (!phone) return { ok: false, error: 'no_caller_id' };
-      if (input.caller_confirmed !== true || !leoTourConfirmed_(session, input.starts_at)) {
+      if (input.caller_confirmed !== true || !leoTourConfirmed_(session, input.starts_at) || (leoTwoTimesOn_() && leoTourPrevNamesOtherOffer_(session, input.starts_at))) {
         const o = (st.offered || []).find(x => x.starts_at === input.starts_at);
         return { ok: false, error: 'confirm_first', when_en: o && o.when_en, when_es: o && o.when_es };
       }
@@ -6776,7 +6843,7 @@ async function runLeoTourTurn_(session, system, handle, onFiller) {
   let fillerSent = false;
   for (let step = 0; step < LEO_TOUR_MAX_STEPS; step++) {
     const resp = await anthropic.messages.create({
-      model: LEO_TOUR_MODEL, max_tokens: 300, system: leoTourSystemPrompt_(system, session), messages: msgs, tools: LEO_TOUR_TOOL_DEFS
+      model: LEO_TOUR_MODEL, max_tokens: 300, system: leoTourSystemPrompt_(system, session), messages: msgs, tools: leoTourToolDefs_()
     });
     if (handle.aborted) return null;
     const blocks = (resp && resp.content) || [];
