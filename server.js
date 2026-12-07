@@ -1484,6 +1484,11 @@ const EXT1_RESIDENT_ON_ = HUMAN_EXT1_ON_ && D0102_ON_('LEO_HUMAN_EXT1_RESIDENT')
 // ("hablar con el gerente", "pásame a la oficina") is unchanged and does not depend on this switch.
 const EXT1_PHRASES_ES_ON_ = HUMAN_EXT1_ON_ && D0102_ON_('LEO_HUMAN_EXT1_PHRASES_ES');
 const NONLEAD_TAG_ON_   = D0102_ON_('LEO_NONLEAD_TAG');
+// D-20261207-01 (STAGED, not deployed): open-now truth guard, default OFF. On only when LEO_OPEN_NOW_GUARD is exactly true.
+// Lead 200194 (Thu Dec 3 2026, 5:59 PM Phoenix): the model said "Our office is open right now" during the 5 to 6 PM appointment-only hour.
+// The schedule check (officeStatusNow_) was already right; the free-text model reply was not checked. On: (1) every turn while the office is NOT
+// open the model is told the real status, and (2) any reply that still claims the office is open right now is rewritten to the real status line.
+const OPEN_NOW_GUARD_ON_ = D0102_ON_('LEO_OPEN_NOW_GUARD');
 
 // ---------- A: unit features ----------
 // The verified list is the website's property facts (includes/property-facts-data.php,
@@ -1900,6 +1905,7 @@ function buildTurnSystemHints(conversation, opts) {
   suffix += nameContinueHint_(conversation, opts);
   suffix += availabilityWaitlistHint_(conversation, opts);   // D-20261127-04
   suffix += d0102TurnHints_(conversation, opts);              // D-20261201-02 A, B, C, E (each off unless its variable is true)
+  suffix += openNowTruthHint_(conversation, opts);            // D-20261207-01 (off unless LEO_OPEN_NOW_GUARD=true)
   if (shouldAskOpenQuestion(conversation)) {
     const q = opts.isSpanish ? OPEN_QUESTION_ES : OPEN_QUESTION_EN;
     suffix += '\n\nTHIS TURN ONLY: the caller has given two unclear one-word replies to an either/or question. Do not repeat the either/or. Ask one open question: "' + q + '"';
@@ -2879,6 +2885,7 @@ function commitAssistantReply(session, rawText, opts) {
   spoken = rewriteMenuAfterName_(spoken, session, opts);      // D-20261124-14
   spoken = capNameAsks_(spoken, session, opts);               // D-20261127-04: max 2 name asks, none after goodbye
   spoken = d0102CommitFilters_(spoken, session, opts);        // D-20261201-02 A (no feature guesses), B (offer cap)
+  spoken = enforceOpenNowTruth_(spoken, session, opts);        // D-20261207-01 (off unless LEO_OPEN_NOW_GUARD=true)
   session.conversation = session.conversation || [];
   session.conversation.push({ role: 'assistant', content: spoken });
   session.replyCommitted = true;
@@ -4411,6 +4418,70 @@ function officeStatusNow_(property, nowMs) {
 function officeStatusLine_(session, isSpanish, nowMs) {
   const st = officeStatusNow_((session && session.property) || null, nowMs != null ? nowMs : loopGuardNow_(session));
   return isSpanish ? st.es : st.en;
+}
+
+// ---------- D-20261207-01 (STAGED): open-now truth guard ----------
+// A sentence that says the office is open right now / today / until a time. The weekly hours sentence ("Our office is open Monday
+// through Friday, nine A M to five P M ...") does not match. Input is lowercase with no accents (normalizeLoopText_ style, but apostrophes
+// are removed first). Never rewrites a sentence about maintenance or extension three (the emergency line is always available).
+const OPEN_NOW_CLAIM_EN_ = /\b(office|leasing office|front desk|we|were|we are)\b[^.?!]{0,25}\b(is|are|re)?\s*(currently |now |still )?open (right now|now|at the moment|today|until|till|for walk ?ins|and ready)\b|\bright now,? (the |our )?(leasing )?office is open\b|\b(the |our )?(leasing )?office is open right now\b|\b(office|front desk|we)\b[^.?!]{0,12}\b(is|are|re) (currently|now|still) open\b/;
+const OPEN_NOW_CLAIM_ES_ = /\b(en este momento|ahora mismo|ahorita|actualmente)\b[^.?!]{0,40}\b(oficina|estamos|atendemos)\b[^.?!]{0,25}\b(abiert[ao]s?|atend\w+)\b|\bla oficina (esta|se encuentra) (abierta|atendiendo) (ahora|en este momento|ahorita|hoy|hasta)\b|\bestamos abiert[ao]s (ahora|en este momento|ahorita|hoy|hasta)\b/;
+function openNowTruthState_(session, opts) {
+  opts = opts || {};
+  const nowMs = (opts.nowMs != null) ? opts.nowMs : loopGuardNow_(session);
+  return officeStatusNow_((session && session.property) || opts.property || null, nowMs);
+}
+function sentenceClaimsOpenNow_(sentence) {
+  const flat = String(sentence || '').toLowerCase().replace(/[’']/g, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s?.!,]/g, ' ').replace(/\s+/g, ' ');
+  if (/\b(maintenance|mantenimiento)\b|\b(extension|extension) (three|3|tres)\b/.test(flat)) return false;
+  return OPEN_NOW_CLAIM_EN_.test(flat) || OPEN_NOW_CLAIM_ES_.test(flat);
+}
+function enforceOpenNowTruth_(spoken, session, opts) {
+  if (!OPEN_NOW_GUARD_ON_) return spoken;
+  try {
+    opts = opts || {};
+    const text = String(spoken || '');
+    if (!text) return spoken;
+    const st = openNowTruthState_(session, opts);
+    if (st.state === 'open') return spoken;
+    const sents = splitSentences_(text);
+    if (!sents.some(sentenceClaimsOpenNow_)) return spoken;
+    const es = replyIsSpanish_(text, !!(opts.isSpanish || (session && session.isSpanish)));
+    const status = es ? st.es : st.en;
+    const out = [];
+    let placed = false;
+    for (const sn of sents) {
+      if (sentenceClaimsOpenNow_(sn)) {
+        if (!placed) { out.push(status); placed = true; }
+        // The false sentence also carried the weekly hours: keep the official weekly hours (once) so the caller still hears them.
+        if (/\b(monday through friday|lunes a viernes)\b/i.test(sn)) {
+          const hk = hoursPropertyKey_((session && session.property) || opts.property || null) || 'nmf';
+          const hrs = (OFFICE_HOURS[hk] || OFFICE_HOURS.nmf)[es ? 'es' : 'en'];
+          if (hrs && !sents.some(x => x !== sn && /\b(monday through friday|lunes a viernes)\b/i.test(x))) out.push(hrs);
+        }
+        continue;
+      }
+      out.push(sn);
+    }
+    let result = out.join(' ');
+    // Keep the caller moving: if no sentence offers a message, offer one (never a transfer or an extension).
+    if (!/\b(message|mensaje|recado)\b/i.test(result)) {
+      const who = messageForViola_(session) ? 'Viola' : (es ? 'el equipo' : 'the team');
+      result += es ? ' Con gusto le tomo un mensaje para ' + who + '.' : ' I can take a message for ' + who + '.';
+    }
+    return result;
+  } catch (e) { console.error('D-20261207-01 guard skipped:', e && e.message); return spoken; }
+}
+function openNowTruthHint_(conversation, opts) {
+  if (!OPEN_NOW_GUARD_ON_) return '';
+  try {
+    opts = opts || {};
+    const nowMs = (opts.nowMs != null) ? opts.nowMs : Date.now();
+    const st = officeStatusNow_(opts.property || null, nowMs);
+    if (st.state === 'open') return '';
+    const line = opts.isSpanish ? st.es : st.en;
+    return '\n\nOFFICE STATUS RIGHT NOW (D-20261207-01, true for this whole turn): "' + line + '" The office is NOT open right now. NEVER say the office is open, open right now, or open until a time, and never give the office extension as a way to reach someone right now. If the caller asks for the office, a person, or a staff member by name, say the status line, then offer to take a message. Read the weekly hours only if the caller asks for hours. Emergency maintenance stays on the Maintenance line, extension three.';
+  } catch (e) { return ''; }
 }
 // Who the message is for: Viola for residents and other non-lead callers, the team otherwise.
 function messageForViola_(session) {
