@@ -1917,6 +1917,7 @@ function buildTurnSystemHints(conversation, opts) {
   suffix += availabilityWaitlistHint_(conversation, opts);   // D-20261127-04
   suffix += d0102TurnHints_(conversation, opts);              // D-20261201-02 A, B, C, E (each off unless its variable is true)
   suffix += openNowTruthHint_(conversation, opts);            // D-20261207-01 (off unless LEO_OPEN_NOW_GUARD=true)
+  suffix += specialHoursHint_(conversation, opts);            // D-20261208-14 (off unless LEO_SPECIAL_HOURS=true)
   if (shouldAskOpenQuestion(conversation)) {
     const q = opts.isSpanish ? OPEN_QUESTION_ES : OPEN_QUESTION_EN;
     suffix += '\n\nTHIS TURN ONLY: the caller has given two unclear one-word replies to an either/or question. Do not repeat the either/or. Ask one open question: "' + q + '"';
@@ -4393,6 +4394,7 @@ const HOUR_WORDS_ES_ = { 9: 'las nueve de la mañana', 10: 'las diez de la maña
 function officeStatusNow_(property, nowMs) {
   const key = hoursPropertyKey_(property) || 'nmf';
   const sch = (OFFICE_HOURS[key] || OFFICE_HOURS.nmf).schedule;
+  if (specialHoursActive_(key)) return officeStatusNowSpecial_(key, sch, nowMs);   // D-20261208-14 (off unless LEO_SPECIAL_HOURS=true and a date is listed)
   const d = new Date((nowMs == null ? Date.now() : Number(nowMs)) + PHX_OFFSET_MS_);
   const day = d.getUTCDay();               // 0 Sun .. 6 Sat, Phoenix local
   const h = d.getUTCHours() + d.getUTCMinutes() / 60;
@@ -4430,6 +4432,183 @@ function officeStatusLine_(session, isSpanish, nowMs) {
   const st = officeStatusNow_((session && session.property) || null, nowMs != null ? nowMs : loopGuardNow_(session));
   return isSpanish ? st.es : st.en;
 }
+
+// ============================================================
+// D-20261208-14 (STAGED, not deployed): dated special office hours (holiday hours).
+// 3-month marketing plan, Dec 16 to 22: "Holiday hours on Google, Yelp, Apple Maps and Leo" (owner "Kiko, Leo Call Bot",
+// go-live "No, Viola confirms"). Off unless the Railway variable LEO_SPECIAL_HOURS is exactly true. With it off, or on with
+// an empty list, officeStatusNow_ is the pre-D-14 code (tests compare every half hour of Dec 2026 to Jan 2027).
+// THE LIST IS EMPTY ON PURPOSE. Viola must confirm every date and time. Never guess.
+// Entry: { date: 'YYYY-MM-DD', closed: true } (closed all day), or { date: 'YYYY-MM-DD', open: [9, 12] } (24 h clock,
+// America/Phoenix, 12.5 = 12:30 PM); optional name: { en: 'Christmas Eve', es: 'Nochebuena' }. A dated entry replaces
+// that whole day's weekly schedule (no 5 to 6 PM appointment hour on a special day unless Viola gives one; see README).
+// Same list from Railway, without a code change: LEO_SPECIAL_HOURS_LIST, a comma list like
+//   "2026-12-24=9-12,windsong:2026-12-31=10-14,2027-01-01=closed" (times are whole or .5 hours).
+// The existing OFFICE_HOLIDAYS (Thanksgiving and Christmas Day, closed all day, D-20261123-03) still apply and win.
+// TODO(Viola): fill only after she confirms. Example shape (NOT real hours):
+//   nmf: [ { date: '2026-12-24', open: [9, 12], name: { en: 'Christmas Eve', es: 'Nochebuena' } } ]
+// ============================================================
+const SPECIAL_HOURS_ON_ = String(process.env.LEO_SPECIAL_HOURS || '').trim().toLowerCase() === 'true';
+const OFFICE_SPECIAL_HOURS = {
+  shared: [],     // both properties
+  nmf: [],        // North Mountain Foothills
+  windsong: []    // WindSong
+};
+function parseSpecialHoursEnv_(raw) {
+  const out = { shared: [], nmf: [], windsong: [] };
+  String(raw || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean).forEach(item => {
+    const m = item.match(/^(?:(nmf|windsong):)?(\d{4}-\d{2}-\d{2})=(closed|(\d{1,2}(?:\.5)?)-(\d{1,2}(?:\.5)?))$/);
+    if (!m) { console.warn('LEO_SPECIAL_HOURS_LIST: ignored "' + item + '" (use YYYY-MM-DD=9-12 or YYYY-MM-DD=closed)'); return; }
+    const entry = { date: m[2] };
+    if (m[3] === 'closed') entry.closed = true;
+    else {
+      const a = Number(m[4]), b = Number(m[5]);
+      if (!(a >= 0 && b <= 24 && a < b)) { console.warn('LEO_SPECIAL_HOURS_LIST: ignored "' + item + '" (bad hours)'); return; }
+      entry.open = [a, b];
+    }
+    out[m[1] || 'shared'].push(entry);
+  });
+  return out;
+}
+const OFFICE_SPECIAL_HOURS_ENV_ = parseSpecialHoursEnv_(process.env.LEO_SPECIAL_HOURS_LIST);
+function specialHoursEntries_(propKey) {
+  const lists = [OFFICE_SPECIAL_HOURS.shared, OFFICE_SPECIAL_HOURS[propKey], OFFICE_SPECIAL_HOURS_ENV_.shared, OFFICE_SPECIAL_HOURS_ENV_[propKey]];
+  const out = [];
+  lists.forEach(l => { if (Array.isArray(l)) l.forEach(e => { if (e && /^\d{4}-\d{2}-\d{2}$/.test(String(e.date || '')) && (e.closed === true || (Array.isArray(e.open) && e.open.length === 2 && Number(e.open[0]) < Number(e.open[1])))) out.push(e); }); });
+  return out;
+}
+function specialHoursActive_(propKey) {
+  return SPECIAL_HOURS_ON_ && specialHoursEntries_(propKey || 'nmf').length > 0;
+}
+// y, m (1-12), d are a Phoenix calendar date. Property list beats shared; Railway list beats the code list (last one wins).
+function specialHoursOn_(propKey, y, m, d) {
+  if (!SPECIAL_HOURS_ON_) return null;
+  const ymd = y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  let hit = null;
+  [OFFICE_SPECIAL_HOURS.shared, OFFICE_SPECIAL_HOURS[propKey], OFFICE_SPECIAL_HOURS_ENV_.shared, OFFICE_SPECIAL_HOURS_ENV_[propKey]].forEach(l => {
+    if (!Array.isArray(l)) return;
+    l.forEach(e => { if (e && e.date === ymd && (e.closed === true || (Array.isArray(e.open) && Number(e.open[0]) < Number(e.open[1])))) hit = e; });
+  });
+  return hit;
+}
+const SPECIAL_HOUR_NUM_EN_ = ['twelve', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven'];
+const SPECIAL_HOUR_NUM_ES_ = ['doce', 'una', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once'];
+function specialHourWordsEn_(h) {
+  const hh = Math.floor(h), half = (h - hh) >= 0.5;
+  if (hh === 12 && !half) return 'twelve noon';
+  return SPECIAL_HOUR_NUM_EN_[hh % 12] + (half ? ' thirty' : '') + (hh < 12 || hh === 24 ? ' A M' : ' P M');
+}
+function specialHourWordsEs_(h) {
+  const hh = Math.floor(h), half = (h - hh) >= 0.5;
+  if (hh === 12 && !half) return 'las doce del mediodía';
+  const n = SPECIAL_HOUR_NUM_ES_[hh % 12];
+  const art = (hh % 12 === 1) ? 'la ' : 'las ';
+  const part = hh < 12 ? ' de la mañana' : (hh < 19 ? ' de la tarde' : ' de la noche');
+  return art + n + (half ? ' y media' : '') + part;
+}
+function specialDayNameEn_(e) { return (e && e.name && e.name.en) ? e.name.en : 'a holiday'; }
+function specialDayNameEs_(e) { return (e && e.name && e.name.es) ? e.name.es : 'un día festivo'; }
+// officeStatusNow_ for a property that has special-hours entries (switch on). Same output shape and the same sentences
+// as officeStatusNow_ on a normal day; a special day uses its own hours (or is closed all day).
+function officeStatusNowSpecial_(key, sch, nowMs) {
+  const d = new Date((nowMs == null ? Date.now() : Number(nowMs)) + PHX_OFFSET_MS_);
+  const day = d.getUTCDay();
+  const h = d.getUTCHours() + d.getUTCMinutes() / 60;
+  const dateAt_ = (add) => new Date(d.getTime() + add * 86400000);
+  const holidayAt_ = (add) => { const x = dateAt_(add); return officeHolidayOn_(key, x.getUTCFullYear(), x.getUTCMonth() + 1, x.getUTCDate()); };
+  const specialAt_ = (add) => { const x = dateAt_(add); return specialHoursOn_(key, x.getUTCFullYear(), x.getUTCMonth() + 1, x.getUTCDate()); };
+  const weekRange_ = (dd) => (dd >= 1 && dd <= 5) ? sch.weekday : (dd === 6 ? sch.saturday : sch.sunday);
+  // The range a day is open, or null. Holidays win, then a special entry, then the weekly schedule.
+  const rangeAt_ = (add) => {
+    if (holidayAt_(add)) return null;
+    const sp = specialAt_(add);
+    if (sp) return sp.closed ? null : [Number(sp.open[0]), Number(sp.open[1])];
+    return weekRange_((day + add) % 7);
+  };
+  const words_ = (hr, es) => es ? (HOUR_WORDS_ES_[hr] || specialHourWordsEs_(hr)) : (HOUR_WORDS_EN_[hr] || specialHourWordsEn_(hr));
+  const holiday = holidayAt_(0);
+  const special = holiday ? null : specialAt_(0);
+  const openRange = rangeAt_(0);
+  const inR = (r) => !!r && h >= r[0] && h < r[1];
+  if (inR(openRange)) {
+    if (special) {
+      return { state: 'open', special: true, en: 'Right now the office is open, until ' + words_(openRange[1], false) + ' today for ' + specialDayNameEn_(special) + '.', es: 'En este momento la oficina está abierta, hasta ' + words_(openRange[1], true) + ' hoy por ' + specialDayNameEs_(special) + '.' };
+    }
+    return { state: 'open', en: 'Right now the office is open, until ' + words_(openRange[1], false) + '.', es: 'En este momento la oficina está abierta, hasta ' + words_(openRange[1], true) + '.' };
+  }
+  if (!holiday && !special && day >= 1 && day <= 5 && inR(sch.weekdayAppt) && sch.apptNowEn) {
+    return { state: 'appointment', en: sch.apptNowEn, es: sch.apptNowEs };
+  }
+  let nextEn = '', nextEs = '';
+  for (let add = 0; add <= 14 && !nextEn; add++) {
+    const dd = (day + add) % 7;
+    const r = rangeAt_(add);
+    if (!r) continue;
+    if (add === 0 && h >= r[0]) continue;
+    const whenEn = add === 0 ? 'today' : (add === 1 ? 'tomorrow' : (add < 7 ? sch.daysEn[dd] : 'on ' + sch.daysEn[dd] + ' ' + monthDayEn_(dateAt_(add))));
+    const whenEs = add === 0 ? 'hoy' : (add === 1 ? 'mañana' : (add < 7 ? sch.daysEs[dd] : sch.daysEs[dd] + ' ' + monthDayEs_(dateAt_(add))));
+    nextEn = ' It opens ' + whenEn + ' at ' + words_(r[0], false) + '.';
+    nextEs = ' Abre ' + whenEs + ' a ' + words_(r[0], true) + '.';
+  }
+  if (holiday) {
+    return { state: 'holiday', holiday: holiday.key, en: 'Today the office is closed all day for ' + holiday.en + '.' + nextEn, es: 'Hoy la oficina está cerrada todo el día por ' + holiday.es + '.' + nextEs };
+  }
+  if (special && special.closed) {
+    return { state: 'holiday', holiday: 'special', special: true, en: 'Today the office is closed all day for ' + specialDayNameEn_(special) + '.' + nextEn, es: 'Hoy la oficina está cerrada todo el día por ' + specialDayNameEs_(special) + '.' + nextEs };
+  }
+  if (special) {
+    return { state: 'closed', special: true, en: 'Right now the office is closed. Today it has special hours for ' + specialDayNameEn_(special) + ', ' + words_(special.open[0], false) + ' to ' + words_(special.open[1], false) + '.' + nextEn, es: 'En este momento la oficina está cerrada. Hoy tiene horario especial por ' + specialDayNameEs_(special) + ', de ' + words_(special.open[0], true) + ' a ' + words_(special.open[1], true) + '.' + nextEs };
+  }
+  const satNote = (day === 6 && sch.saturdayAppt) ? { en: sch.satNoteEn, es: sch.satNoteEs } : { en: '', es: '' };
+  return { state: 'closed', en: 'Right now the office is closed.' + satNote.en + nextEn, es: 'En este momento la oficina está cerrada.' + satNote.es + nextEs };
+}
+const SPECIAL_MONTHS_EN_ = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const SPECIAL_MONTHS_ES_ = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+function monthDayEn_(x) { return SPECIAL_MONTHS_EN_[x.getUTCMonth()] + ' ' + x.getUTCDate(); }
+function monthDayEs_(x) { return x.getUTCDate() + ' de ' + SPECIAL_MONTHS_ES_[x.getUTCMonth()]; }
+// Upcoming special days (today and the next 14 days), spoken, for the prompt hint and the hours answer.
+function upcomingSpecialHours_(property, nowMs, isSpanish, days) {
+  if (!SPECIAL_HOURS_ON_) return [];
+  const key = hoursPropertyKey_(property) || 'nmf';
+  if (!specialHoursActive_(key)) return [];
+  const sch = (OFFICE_HOURS[key] || OFFICE_HOURS.nmf).schedule;
+  const d = new Date((nowMs == null ? Date.now() : Number(nowMs)) + PHX_OFFSET_MS_);
+  const out = [];
+  for (let add = 0; add <= (days == null ? 14 : days); add++) {
+    const x = new Date(d.getTime() + add * 86400000);
+    const e = specialHoursOn_(key, x.getUTCFullYear(), x.getUTCMonth() + 1, x.getUTCDate());
+    if (!e || officeHolidayOn_(key, x.getUTCFullYear(), x.getUTCMonth() + 1, x.getUTCDate())) continue;
+    const dn = x.getUTCDay();
+    if (isSpanish) {
+      const dayEs = sch.daysEs[dn].replace(/^el /, '');
+      out.push(dayEs.charAt(0).toUpperCase() + dayEs.slice(1) + ' ' + monthDayEs_(x) + ' (' + specialDayNameEs_(e) + '): ' + (e.closed ? 'cerrada todo el día' : 'abierta de ' + specialHourWordsEsAny_(e.open[0]) + ' a ' + specialHourWordsEsAny_(e.open[1])));
+    } else {
+      out.push(sch.daysEn[dn] + ' ' + monthDayEn_(x) + ' (' + specialDayNameEn_(e) + '): ' + (e.closed ? 'closed all day' : 'open ' + specialHourWordsEnAny_(e.open[0]) + ' to ' + specialHourWordsEnAny_(e.open[1])));
+    }
+  }
+  return out;
+}
+function specialHourWordsEnAny_(hr) { return HOUR_WORDS_EN_[hr] || specialHourWordsEn_(hr); }
+function specialHourWordsEsAny_(hr) { return HOUR_WORDS_ES_[hr] || specialHourWordsEs_(hr); }
+function specialHoursHint_(conversation, opts) {
+  if (!SPECIAL_HOURS_ON_) return '';
+  try {
+    opts = opts || {};
+    const list = upcomingSpecialHours_(opts.property || null, opts.nowMs != null ? opts.nowMs : Date.now(), !!opts.isSpanish, 14);
+    if (!list.length) return '';
+    return '\n\nSPECIAL OFFICE HOURS (D-20261208-14, confirmed by the office): ' + list.join('; ') + '. These replace the weekly hours on those days only. If the caller asks about the office, coming in, or the hours on one of these days, give these hours. Never guess hours for any other holiday; if asked about a day not listed, give the weekly hours and offer to take a message so the office can confirm.';
+  } catch (e) { return ''; }
+}
+// The fixed hours answer (detectFactualIntent 'hours') adds the upcoming special days, when there are any.
+function specialHoursSentence_(property, isSpanish, nowMs) {
+  if (!SPECIAL_HOURS_ON_) return '';
+  try {
+    const list = upcomingSpecialHours_(property, nowMs, isSpanish, 14);
+    if (!list.length) return '';
+    return isSpanish ? ' Horario especial: ' + list.join('; ') + '.' : ' Holiday hours: ' + list.join('; ') + '.';
+  } catch (e) { return ''; }
+}
+// ---------- end D-20261208-14 ----------
 
 // ---------- D-20261207-01 (STAGED): open-now truth guard ----------
 // A sentence that says the office is open right now / today / until a time. The weekly hours sentence ("Our office is open Monday
@@ -7148,9 +7327,9 @@ function buildFactualReply(intent, property, isSpanish) {
   if (intent === 'hours') {
     if (isSpanish) {
       const esHours = property.hours_es || property.hours;
-      return formatHoursStatement_(esHours, 'es') + ' ¿Desea que le envíe el enlace para reservar un recorrido?';
+      return formatHoursStatement_(esHours, 'es') + specialHoursSentence_(property, true) + ' ¿Desea que le envíe el enlace para reservar un recorrido?';   // D-20261208-14: '' unless switched on with dates
     }
-    return formatHoursStatement_(property.hours, 'en') + ' Would you like me to send you the tour link?';
+    return formatHoursStatement_(property.hours, 'en') + specialHoursSentence_(property, false) + ' Would you like me to send you the tour link?';
   }
   return null;
 }
