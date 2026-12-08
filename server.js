@@ -1150,6 +1150,137 @@ function ensureResidentClose_(text, session, opts) {
   return out.join(' ');
 }
 
+// ============================================================
+// D-20261208-13 (STAGED, not deployed): resident cues. 3-month marketing plan, Dec 9 to 15: "Leo texts the tour link on
+// every leasing call; better handling of person requests and residents" (owner Leo Call Bot, go-live Yes).
+// Leo call review Dec 8 (rank 3): 8 resident calls got prospect questions or pitches (200131, 200136, 200138, 200156, 200169,
+// 200173, 200179, 200093). Cues that were missed: paying rent, rent due, the rent portal, a parking pass or permit, a work
+// order, "my unit" with a number, "I already moved in". Off unless the Railway variable LEO_RESIDENT_CUES is exactly true.
+// With it on, those words make the caller a current resident for the rest of the call (same path as "I live here": no
+// prospect questions, no tour, prices or covered-parking pitch, resident goodbye, lead saved with the resident status), Leo
+// asks only for the first name, unit number and what they need, and a reply that still pitches is trimmed.
+// Not a resident cue on purpose: "how much is rent", "my apartment", "my lease ends" (prospects say these), former residents.
+// ============================================================
+const RESIDENT_CUES_ON_ = String(process.env.LEO_RESIDENT_CUES || '').trim().toLowerCase() === 'true';
+const RESIDENT_CUE_EN_RE_ = new RegExp([
+  '\\b(pay|paying|paid|pays|make|making|drop off|dropping off|bring|bringing|turn in) (in )?(my |the |our |this months |this month s )?rent( payment)?\\b',
+  '\\b(my|our|the) rent (is |was )?(due|late|past due|payment)\\b',
+  '\\brent (is |was )?(due|past due)\\b',
+  '\\b(late|behind) (on|with) (my |the |our )?rent\\b',
+  '\\b(owe|owed|owing) (on )?(my |the |our )?rent\\b',
+  '\\b(amount|balance) (of|on|for) (my |the |our )?rent\\b',
+  '\\b(rent|resident|tenant|payment) portal\\b|\\bmy portal\\b|\\btenant web access\\b',
+  '\\bwork order\\b|\\bmaintenance request\\b',
+  '\\bparking (pass|passes|permit|permits|sticker|stickers|slip|tag|decal|placard)\\b',
+  '\\bmy (unit|apartment|apt) (number |no |num |#)?(is )?[a-z]?\\d{1,4}[a-z]?\\b',
+  '\\b(i am|im|i live|we live|we are|were|i stay|we stay) (in|at) (unit|apartment|apt|building) ?[a-z]?\\d{1,4}[a-z]?\\b',
+  '\\b(i am|im|i live|we live) in [a-z]\\d{1,3}\\b',
+  '\\b(already|just|recently) moved in\\b',
+  '\\bsince (i|we) moved in\\b'
+].join('|'));
+const RESIDENT_CUE_ES_RE_ = new RegExp([
+  '\\b(pagar|pago|pagos|pague|traer|entregar) (de )?(la |mi |el )?renta\\b',
+  '\\b(debo|debemos|atrasad[oa]s?) (con |en )?(la |mi )?renta\\b',
+  '\\b(pase|permiso|calcomania|sticker) (de|del|para el) estacionamiento\\b',
+  '\\borden de (trabajo|servicio|mantenimiento)\\b',
+  '\\bya me mude\\b|\\bya nos mudamos\\b',
+  '\\bmi (apartamento|departamento|unidad) (numero |es |#)?(el )?[a-z]?\\d{1,4}[a-z]?\\b',
+  '\\b(vivo|vivimos) en (el |la )?(apartamento|departamento|unidad) ?[a-z]?\\d{1,4}\\b'
+].join('|'));
+// "Do I need a parking permit if I rent a 2 bedroom?" or "I can pay rent on time" is a prospect: a weak cue alone does not count
+// when the caller is clearly shopping (looking for, available, bedroom, tour, apply, move in) and gave no other resident cue.
+const RESIDENT_CUE_SHOPPING_RE_ = /\b(looking for (an? )?(apartment|unit|place|1|2|3|one|two|three)|available|availability|schedule a tour|take a tour|tour|apply|application|move in date|when can i move|(one|two|three|1|2|3) ?(bed|bedroom|br)s?|busco (un )?(apartamento|departamento)|disponible|recorrido|aplicar|recamaras?)\b/;
+function residentCueText_(t) {
+  if (!t) return '';
+  const m = t.match(RESIDENT_CUE_EN_RE_) || t.match(RESIDENT_CUE_ES_RE_);
+  if (!m) return '';
+  const cue = m[0];
+  // Weak cues (a parking pass, "pay rent") do not count on their own while the caller is clearly shopping ("I can pay rent on time").
+  if (/parking|estacionamiento|\b(pay|paying|paid|pays|make|making|bring|bringing|pagar|pago|pagos|pague|traer|entregar)\b/.test(cue) && !/\b(due|late|portal|owe)\b/.test(cue) && RESIDENT_CUE_SHOPPING_RE_.test(t)) {
+    const rest = t.replace(cue, ' ');
+    if (!(RESIDENT_CUE_EN_RE_.test(rest) || RESIDENT_CUE_ES_RE_.test(rest))) return '';
+  }
+  return cue;
+}
+// The cue in the caller's own turns, or '' (switch off, no cue).
+function residentCue_(conversation) {
+  if (!RESIDENT_CUES_ON_) return '';
+  try {
+    const t = normalizeForMatch_(callerTurnsText_(conversation)).replace(/[’']/g, '').replace(/[^a-z0-9#\s]/g, ' ').replace(/\s+/g, ' ');
+    return residentCueText_(t);
+  } catch (e) { return ''; }
+}
+// Lines that pitch a prospect: tours, the tour link, prices, move-in cost, covered parking, the application.
+const RESIDENT_PITCH_SENT_RE_ = /\b(tour|tours|touring|tour link|come see|come by and see|see the (property|community|unit|apartment)|schedule a (visit|viewing|showing)|covered parking|dollars a month|a month on a|move in cost|move in total|application link|apply online|recorrido|visita|venir a ver(lo|la)?|dolares al mes|costo de mudanza|enlace de la solicitud|estacionamiento (techado|cubierto))\b/;
+function residentCueUnitGiven_(conversation) {
+  const t = normalizeForMatch_(callerTurnsText_(conversation)).replace(/[’']/g, '');
+  return /\b(unit|apartment|apt|building|apartamento|departamento|unidad|#)\s*(number |numero |no )?[a-z]?\d{1,4}[a-z]?\b|\b[a-z]\d{1,3}\b|^\s*[a-z]? ?\d{1,4}[a-z]?[.!]?\s*$/m.test(t);
+}
+function residentCueFollowUp_(session, es) {
+  const conv = (session && session.conversation) || [];
+  let named = '';
+  try { named = (typeof loopGuardCapturedName_ === 'function') ? loopGuardCapturedName_(session) : ''; } catch (e) { named = ''; }
+  const unit = residentCueUnitGiven_(conv);
+  if (es) {
+    if (!named) return 'Le paso esto a Viola y al equipo. ¿Me puede dar su nombre?';
+    if (!unit) return 'Le paso esto a Viola y al equipo. ¿Cuál es el número de su apartamento?';
+    return 'Le paso esto a Viola y al equipo, y le devolverán la llamada en horario de oficina. ¿Hay algo más en lo que le pueda ayudar?';
+  }
+  if (!named) return "I'll pass that to Viola and the team. What's your first name?";
+  if (!unit) return "I'll pass that to Viola and the team. What's your unit number?";
+  return "I'll pass that to Viola and the team. They'll call you back during office hours. Is there anything else I can help you with?";
+}
+// Commit filter: on a resident call, drop any sentence that pitches; if no question is left, ask for what is missing.
+function residentNoPitch_(spoken, session, opts) {
+  if (!RESIDENT_CUES_ON_ || !session) return spoken;
+  try {
+    const conv = session.conversation || [];
+    if (!conv.some(m => m && m.role === 'user')) return spoken;
+    const nl = classifyNonLeadCall_(conv);
+    if (!nl || nl.kind !== 'resident') return spoken;
+    const t = String(spoken || '');
+    const sents = splitSentences_(t);
+    const kept = sents.filter(sn => !RESIDENT_PITCH_SENT_RE_.test(normalizeForMatch_(sn).replace(/[’']/g, '').replace(/[-]/g, ' ')));
+    if (kept.length === sents.length) return spoken;
+    const es = replyIsSpanish_(t, !!((opts && opts.isSpanish) || session.isSpanish));
+    console.log('Resident pitch trimmed (D-20261208-13): dropped ' + (sents.length - kept.length) + ' sentence(s)');
+    let out = kept.join(' ').trim();
+    if (!/[?¿]/.test(out) && !LEO_GOODBYE_RE_.test(out)) out = (out ? out + ' ' : '') + residentCueFollowUp_(session, es);
+    return out;
+  } catch (e) { return spoken; }
+}
+// Per-turn hint for a resident call (not maintenance; the maintenance hint covers name, unit and issue).
+function residentCueHint_(conversation, opts) {
+  if (!RESIDENT_CUES_ON_) return '';
+  try {
+    opts = opts || {};
+    if (isMaintenanceCall(conversation, { recentUserTurns: 3 })) return '';
+    const nl = classifyNonLeadCall_(conversation);
+    if (!nl || nl.kind !== 'resident') return '';
+    const t = normalizeForMatch_(callerTurnsText_(conversation)).replace(/[’']/g, '');
+    const cue = residentCue_(conversation) + ' ' + (t.match(/\bparking (pass|permit|sticker|slip)\b|\b(pay|paying) (my |the )?rent\b|\brent portal\b|\bpagar (la )?renta\b/) || [''])[0];
+    const topic = [];
+    if (/\b(parking|estacionamiento)\b/.test(cue)) topic.push(opts.isSpanish ? 'Estacionamiento: "No tengo los detalles del pase de estacionamiento, así que le pediré a Viola que se lo confirme."' : 'Parking pass or permit: "I don\'t have the parking pass details, so I\'ll have Viola confirm with you."');
+    if (/\b(rent|renta|portal|pay|paying|pago|pagar)\b/.test(cue)) topic.push(opts.isSpanish ? 'Pagar la renta: "No tengo los detalles de pago aquí, así que le pediré a Viola que le confirme cómo pagar."' : 'Paying rent or the portal: "I don\'t have the payment details here, so I\'ll have Viola confirm how to pay."');
+    if (/\b(tow|towed|towing|grua|remolc)/.test(t)) topic.push('The caller mentioned towing: say you will mark it as a priority for Viola.');
+    return '\n\nTHIS TURN ONLY (D-20261208-13): this caller is a CURRENT RESIDENT. Do NOT quote prices, offer a tour or the tour link, mention covered parking, or ask when they are moving in or how they heard about us. ' +
+      'Do not guess any resident policy (parking, payments, fees, heat schedules). ' + (topic.length ? 'Use this wording for what they asked: ' + topic.join(' ') + ' ' : '') +
+      'Then, one question per turn, ask ONLY for what is still missing: first name, unit number, and what they need. Never re-ask anything already given. ' +
+      'When you have it, say: "' + (opts.isSpanish ? 'Le paso esto a Viola y al equipo, y le devolverán la llamada en horario de oficina.' : "I'll pass that to Viola and the team. They'll call you back during office hours.") + '" Never say "Looking forward to meeting you" to a resident.';
+  } catch (e) { return ''; }
+}
+// Priority words on a resident or maintenance call (lead 200199: parking pass before Monday "so I don't get my car towed").
+const RESIDENT_PRIORITY_RE_ = /\b(towed|towing|tow truck|tow my|get towed|booted|no heat|heat (is |isnt |is not |wont |will not )?(not )?(working|turning on|come on|coming on)|heater (is |isnt |is not |wont |will not |doesnt |does not )?(not )?(working|turn on|turning on)|locked out|no keys|grua|remolc\w*|sin calefaccion)\b/;
+function residentPriorityCue_(conversation) {
+  if (!RESIDENT_CUES_ON_) return '';
+  try {
+    const t = normalizeForMatch_(callerTurnsText_(conversation)).replace(/[’']/g, '');
+    const m = t.match(RESIDENT_PRIORITY_RE_);
+    return m ? m[0] : '';
+  } catch (e) { return ''; }
+}
+// ---------- end D-20261208-13 ----------
+
 // D-20261202-01 C switch. Off unless the Railway variable is exactly true. Needs LEO_RESIDENT_CLOSE (on by default) like the other resident checks.
 const RESIDENT_ALREADY_ON_ = String(process.env.LEO_RESIDENT_ALREADY || '').trim().toLowerCase() === 'true';
 function currentResidentCall_(conversation) {
@@ -1163,7 +1294,8 @@ function currentResidentCall_(conversation) {
   // D-20261202-01 C (optional, LEO_RESIDENT_ALREADY=true; lead 200173 said "I'm already a resident"): "already / currently / still" between "I'm" and "a resident".
   const residentAlready = RESIDENT_ALREADY_ON_ && /\b(im|i am|we are|were) (already|currently|actually|still) (a |an )?(current |existing )?(resident|residents|tenant|tenants)\b/.test(t);
   const residentMore = RESIDENT_CLOSE_ON_ && (RESIDENT_MORE_EN_RE_.test(t) || RESIDENT_MORE_ES_RE_.test(t) || residentAnswerToLeo_(conversation) || residentAlready);
-  if (!(en.test(t) || es.test(t) || residentMore)) return false;
+  const residentCue = RESIDENT_CLOSE_ON_ && !!residentCue_(conversation);   // D-20261208-13 (off unless LEO_RESIDENT_CUES=true)
+  if (!(en.test(t) || es.test(t) || residentMore || residentCue)) return false;
   // "I used to live there" / "I lived there" are former residents, handled above.
   if (/\b(used to live|i lived|we lived|ya no vivo|vivia)\b/.test(t) && !/\b(i|we) (already |currently )?live\b|\bvivo\b/.test(t)) return false;
   return true;
@@ -2053,6 +2185,7 @@ function buildTurnSystemHints(conversation, opts) {
   suffix += lockoutAfterHoursHint_(conversation, opts);   // D-20261127-01 (b)
   suffix += officeTurnHints_(conversation, opts);
   suffix += nonLeadHint_(conversation, opts);
+  suffix += residentCueHint_(conversation, opts);              // D-20261208-13 (off unless LEO_RESIDENT_CUES=true)
   suffix += tourLinkEveryHint_(conversation, opts);           // D-20261208-11 (off unless LEO_TOUR_LINK_EVERY_CALL=true)
   suffix += housingReferralHint_(conversation, opts);
   suffix += prospectIntakeHint_(conversation, opts);
@@ -3043,6 +3176,7 @@ function commitAssistantReply(session, rawText, opts) {
   spoken = rewriteMenuAfterName_(spoken, session, opts);      // D-20261124-14
   spoken = capNameAsks_(spoken, session, opts);               // D-20261127-04: max 2 name asks, none after goodbye
   spoken = d0102CommitFilters_(spoken, session, opts);        // D-20261201-02 A (no feature guesses), B (offer cap)
+  spoken = residentNoPitch_(spoken, session, opts);           // D-20261208-13 (off unless LEO_RESIDENT_CUES=true)
   spoken = personNoFalseMessage_(spoken, session);            // D-20261208-12 (off unless LEO_PERSON_ASK_URGENT=true)
   spoken = enforceOpenNowTruth_(spoken, session, opts);        // D-20261207-01 (off unless LEO_OPEN_NOW_GUARD=true)
   session.conversation = session.conversation || [];
@@ -6953,6 +7087,15 @@ async function postLeadToDashboard(session) {
     ai_action_final = (String(ai_action_final || '').trim() + ' ' + featTag.action).trim().substring(0, 240);
   }
   if (session.applyTextedNow) summary = 'APPLICATION LINK TEXTED on the apply question (D-20261201-02 C).\n' + summary;
+  // D-20261208-13: priority words on a resident or maintenance call (towing, no heat, locked out). Off unless LEO_RESIDENT_CUES=true.
+  {
+    const prio = (!fbFields && leadStatus !== SPAM_LEAD_STATUS && (leadStatus === RESIDENT_LEAD_STATUS || isMaintenanceCall(session.conversation, {}) || (nonLead && nonLead.kind === 'resident'))) ? residentPriorityCue_(session.conversation) : '';
+    if (prio) {
+      summary = 'RESIDENT PRIORITY (D-20261208-13): caller said "' + prio + '". Call back first.\n' + summary;
+      const tag = 'PRIORITY: caller said ' + prio + '.';
+      ai_action_final = (String(ai_action_final || '').trim().substring(0, 240 - tag.length - 1) + ' ' + tag).trim();
+    }
+  }
 
   if (ai_summary)      console.log(`Call summary: ${ai_summary.substring(0, 100)}...`);
   if (ai_action_final) console.log(`Call action: ${ai_action_final}`);
