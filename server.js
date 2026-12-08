@@ -2062,6 +2062,7 @@ function buildTurnSystemHints(conversation, opts) {
   suffix += availabilityWaitlistHint_(conversation, opts);   // D-20261127-04
   suffix += d0102TurnHints_(conversation, opts);              // D-20261201-02 A, B, C, E (each off unless its variable is true)
   suffix += openNowTruthHint_(conversation, opts);            // D-20261207-01 (off unless LEO_OPEN_NOW_GUARD=true)
+  suffix += personUrgentHintFromConv_(conversation, opts);    // D-20261208-12 (off unless LEO_PERSON_ASK_URGENT=true)
   if (shouldAskOpenQuestion(conversation)) {
     const q = opts.isSpanish ? OPEN_QUESTION_ES : OPEN_QUESTION_EN;
     suffix += '\n\nTHIS TURN ONLY: the caller has given two unclear one-word replies to an either/or question. Do not repeat the either/or. Ask one open question: "' + q + '"';
@@ -3042,6 +3043,7 @@ function commitAssistantReply(session, rawText, opts) {
   spoken = rewriteMenuAfterName_(spoken, session, opts);      // D-20261124-14
   spoken = capNameAsks_(spoken, session, opts);               // D-20261127-04: max 2 name asks, none after goodbye
   spoken = d0102CommitFilters_(spoken, session, opts);        // D-20261201-02 A (no feature guesses), B (offer cap)
+  spoken = personNoFalseMessage_(spoken, session);            // D-20261208-12 (off unless LEO_PERSON_ASK_URGENT=true)
   spoken = enforceOpenNowTruth_(spoken, session, opts);        // D-20261207-01 (off unless LEO_OPEN_NOW_GUARD=true)
   session.conversation = session.conversation || [];
   session.conversation.push({ role: 'assistant', content: spoken });
@@ -4955,6 +4957,8 @@ function loopGuardHasMessage_(session) {
 function stallCloseLine_(session) {
   const lines = loopGuardLines_(!!(session && session.isSpanish), session);
   const name = loopGuardCapturedName_(session);
+  // D-20261208-12 (lead 200191): a name but no message is not "I have your message". Off unless LEO_PERSON_ASK_URGENT=true.
+  if (PERSON_URGENT_ON_ && name && !loopGuardHasMessage_(session)) return personNoMessageClose_(session);
   if (name || loopGuardHasMessage_(session)) {
     const nameBit = name ? ', ' + String(name).split(/\s+/)[0] : '';
     return lines.savedClose.replace('{NAME}', nameBit);
@@ -5134,6 +5138,173 @@ function officeExtraAskEs_(norm) {
   }
   return null;
 }
+// ---------- D-20261208-12 (STAGED, not deployed): callers who keep asking for a person ----------
+// Leo call review Dec 8, rank 1 (leads 200176-200179, 200186/187, 200189-200191, 200180): callers asked for a person 2 to 5 times
+// or called back within minutes, and Leo kept repeating the same number; 200191 ended "I have your message" after "No. No message."
+// With LEO_PERSON_ASK_URGENT=true:
+//  - "transfer me", "connect me", "forward me", "an associate" count as asking for a person;
+//  - on the 2nd ask in a call, or the 1st ask on a repeat call from the same number within 15 minutes, Leo says it can't transfer,
+//    that it is marking the call urgent, gives the right extension while the office is open (D-20261207-02 table) or the closed
+//    status, and takes the message;
+//  - a caller who refuses the message gets a short honest close (never "I have your message");
+//  - the lead is marked "CALLBACK REQUESTED: URGENT" so it sits at the top of Callbacks / Needs you.
+// The repeat-caller memory is in-process only (lost on a Railway restart, never written anywhere).
+// Off unless LEO_PERSON_ASK_URGENT is exactly true.
+const PERSON_URGENT_ON_ = D0102_ON_('LEO_PERSON_ASK_URGENT');
+const PERSON_REPEAT_WINDOW_MS_ = 15 * 60 * 1000;
+const RECENT_CALLERS_ = new Map();
+function personCallerKey_(from) {
+  const d = String(from || '').replace(/\D/g, '');
+  return d.length >= 10 ? d.slice(-10) : '';
+}
+// Called once when a call starts (setup message). Sets session.repeatCall when the same number called in the last 15 minutes.
+function noteLeoCallStart_(session, nowMs) {
+  if (!PERSON_URGENT_ON_ || !session) return;
+  const k = personCallerKey_(session.callerPhone || session.from);
+  if (!k) return;
+  const now = nowMs != null ? nowMs : Date.now();
+  for (const [key, v] of RECENT_CALLERS_) if (now - v.lastSeen > PERSON_REPEAT_WINDOW_MS_) RECENT_CALLERS_.delete(key);
+  const prev = RECENT_CALLERS_.get(k);
+  if (prev && now >= prev.lastSeen && now - prev.lastSeen <= PERSON_REPEAT_WINDOW_MS_) {
+    session.repeatCall = { minutes: Math.max(1, Math.round((now - prev.lastSeen) / 60000)), priorPersonAsk: !!prev.personAsk };
+  }
+  RECENT_CALLERS_.set(k, { lastSeen: now, personAsk: !!(prev && prev.personAsk), repeat: session.repeatCall || null });
+}
+// Called when the lead posts (end of call): the 15 minutes count from the end of the last call.
+function noteLeoCallEnd_(session, nowMs) {
+  if (!PERSON_URGENT_ON_ || !session) return;
+  const k = personCallerKey_(session.callerPhone || session.from);
+  if (!k) return;
+  const prev = RECENT_CALLERS_.get(k) || {};
+  RECENT_CALLERS_.set(k, { lastSeen: nowMs != null ? nowMs : Date.now(), personAsk: !!prev.personAsk || personAskCount_(session) > 0, repeat: null });
+}
+const PERSON_ASK_EXTRA_RE_ = /\b(transfer|forward|connect|put) me( through)?\b(?! (with|to) (the |a |your )?(tour|link|application|website|office hours|hours|address))|\btransfer (the |my |this )?call\b|\b(speak|talk)( to| with) (an? )?(associate|agent|operator)\b|^(an? |the )?(associate|agent|operator)( please)?$|\b(transferirme|transfierame|transfiérame|paseme con|páseme con|comuniqueme con|comuníqueme con)\b/;
+// Rides on the person-ask phrase switches it extends: English needs LEO_HUMAN_EXT1 phrases on (D-20261202-01 A), Spanish needs
+// LEO_HUMAN_EXT1_PHRASES_ES (D-20261202-03). Both are on live.
+function personAskExtra_(norm) {
+  if (!PERSON_URGENT_ON_ || !norm) return null;
+  if (/\b(dont|do not|no need to|no) (transfer|connect|forward)\b/.test(norm)) return null;
+  if (!PERSON_ASK_EXTRA_RE_.test(norm)) return null;
+  // A named staff member is D-20261207-02's job (LEO_STAFF_NAME_EXT1); never turn it into the generic office line here.
+  if (/\b(viola|yanelia|janelia|yanelia hernandez|brian|angel|jose|josé)\b/.test(norm)) return null;
+  const es = /\b(transferirme|transfierame|transfiérame|paseme|páseme|comuniqueme|comuníqueme)\b/.test(norm);
+  if (es ? !EXT1_PHRASES_ES_ON_ : !EXT1_PHRASES_ON_) return null;
+  return { intent: 'office', spanish: es };
+}
+function personAskCount_(session) {
+  const conv = (session && session.conversation) || [];
+  let n = 0, lastA = '';
+  for (const m of conv) {
+    if (m.role === 'assistant') { lastA = m.content || ''; continue; }
+    if (m.role !== 'user') continue;
+    let hit = null;
+    try { hit = officeRequestIntent_(m.content || '', { lastAssistant: lastA }); } catch (e) { hit = null; }
+    if (hit) n += 1;
+  }
+  return n;
+}
+function personUrgentDue_(session) {
+  if (!PERSON_URGENT_ON_ || !session) return false;
+  const n = personAskCount_(session);
+  return n >= 2 || (n >= 1 && !!session.repeatCall);
+}
+function personUrgentLead_(session, isSpanish) {
+  session.personUrgentSaid = true;
+  if (isSpanish) return 'Lo siento, no puedo transferir llamadas desde esta línea y no quiero que siga esperando. Lo marcaré como urgente para que la oficina le devuelva la llamada primero.';
+  return "I'm sorry, I can't transfer calls from this line, and I don't want you to keep waiting. I'll mark this urgent so the office calls you back first.";
+}
+// The urgent reply: apology + urgent, then the existing second-ask line (status, extension while open, message ask).
+function personUrgentLine_(session, isSpanish, nowMs, staffKey) {
+  // 3rd ask and later: short, no repeated number (the repeat was the problem in 200189-200191).
+  if (session.personUrgentSaid) {
+    return isSpanish
+      ? 'Ya lo marqué como urgente, y no puedo transferir llamadas desde esta línea. La oficina le devolverá la llamada primero. ¿Desea dejar un mensaje?'
+      : "I've already marked this urgent, and I can't transfer calls from this line. The office will call you back first. Would you like to leave a message?";
+  }
+  const rest = (staffKey && STAFF_EXT1_ON_ && STAFF_EXT1_TABLE_[staffKey])
+    ? staffSecondAskLine_(session, isSpanish, nowMs, staffKey)
+    : officeSecondAskLine_(session, isSpanish, nowMs);
+  return personUrgentLead_(session, isSpanish) + ' ' + rest;
+}
+const PERSON_NO_MESSAGE_RE_ = /\b(no message|dont want to leave a message|do not want to leave a message|dont need to leave a message|dont want to leave one|i dont want a message|no quiero dejar (un |ningun )?(mensaje|recado)|sin mensaje|ningun mensaje)\b/;
+function personRefusedMessage_(session) {
+  const conv = (session && session.conversation) || [];
+  let lastA = '';
+  for (const m of conv) {
+    if (m.role === 'assistant') { lastA = m.content || ''; continue; }
+    if (m.role !== 'user') continue;
+    const norm = normalizeLoopText_(m.content || '');
+    if (PERSON_NO_MESSAGE_RE_.test(norm)) return true;
+    if (/^(no|nope|no thanks|no thank you|no gracias|nah)$/.test(norm) && /\b(take (a |your )?message|leave a message|tell (the team|viola|them|her|him|brian|yanelia|angel)|tomar(le)? (un |el |su )?mensaje|dejar un mensaje|que le diga)\b/i.test(lastA)) return true;
+  }
+  return false;
+}
+// Caller refused the message right after Leo's urgent line: short honest close, lead still saved.
+function personUrgentDeclineLine_(session, isSpanish, nowMs) {
+  const st = officeStatusNow_((session && session.property) || null, nowMs);
+  const ext = humanExtLine_(session, isSpanish, nowMs);
+  const status = isSpanish ? st.es : st.en;
+  if (isSpanish) return 'No hay problema. Ya lo marqué como urgente para que la oficina le devuelva la llamada primero al número desde el que llama. ' + (ext || status) + ' Gracias por llamar. Adiós.';
+  return "No problem. I've marked this urgent so the office calls you back first at the number you're calling from. " + (ext || status) + ' Thank you for calling. Goodbye.';
+}
+// The close when no message was taken: never "I have your message".
+function personNoMessageClose_(session) {
+  const es = !!(session && session.isSpanish);
+  const name = loopGuardCapturedName_(session);
+  const viola = messageForViola_(session);
+  const urgent = !!session.personUrgentSaid;
+  if (es) {
+    const nameBit = name ? ', ' + String(name).split(/\s+/)[0] : '';
+    return 'Gracias' + nameBit + '. Le avisaré a ' + (viola ? 'Viola' : 'el equipo') + ' que llamó' + (urgent ? ' y lo marqué como urgente' : '') + '. ' + (viola ? 'Ella le devolverá' : 'Le devolverán') + ' la llamada al número desde el que llama en horario de oficina. Adiós.';
+  }
+  const nameBit = name ? ', ' + String(name).split(/\s+/)[0] : '';
+  return 'Thank you' + nameBit + ". I'll let " + (viola ? 'Viola' : 'the team') + ' know you called' + (urgent ? ", and I've marked it urgent" : '') + '. ' + (viola ? "She'll" : "They'll") + " call you back at the number you're calling from during office hours. Goodbye.";
+}
+// Model replies: never claim a message that was refused.
+function personNoFalseMessage_(spoken, session) {
+  if (!PERSON_URGENT_ON_ || !spoken || !session) return spoken;
+  if (!/\b(i have your message|i've got your message|i got your message|tengo su mensaje)\b/i.test(spoken)) return spoken;
+  if (loopGuardHasMessage_(session) || !personRefusedMessage_(session)) return spoken;
+  const es = !!session.isSpanish;
+  const repl = es ? 'Le avisaré al equipo que llamó.' : "I'll let the team know you called.";
+  const parts = spoken.split(/(?<=[.!?])\s+/);
+  return parts.map(p => (/\b(i have your message|i've got your message|i got your message|tengo su mensaje)\b/i.test(p) ? repl : p)).join(' ');
+}
+function personUrgentLeadTag_(session, leadStatus) {
+  if (!PERSON_URGENT_ON_ || !session) return null;
+  if (leadStatus === SPAM_LEAD_STATUS || leadStatus === 'test' || leadStatus === VENDOR_LEAD_STATUS_) return null;
+  const n = personAskCount_(session);
+  if (!(session.personUrgent || n >= 2 || (n >= 1 && session.repeatCall))) return null;
+  const reason = (n >= 2 ? 'asked for a person ' + n + ' times on this call' : 'asked for a person') +
+    (session.repeatCall ? '; called again ' + session.repeatCall.minutes + ' min after an earlier call from this number' : '');
+  const refused = personRefusedMessage_(session) && !loopGuardHasMessage_(session);
+  const notes = 'URGENT CALLBACK (D-20261208-12): caller ' + reason + '. Leo cannot transfer calls.' + (refused ? ' Caller did not want to leave a message.' : '') + ' Call back first.\n';
+  return {
+    notes: notes,
+    action: function (a) {
+      const cur = String(a || '').trim();
+      if (leadStatus === 'new') {
+        const rest = cur.replace(/^\s*CALLBACK REQUESTED:\s*/i, '');
+        return ('CALLBACK REQUESTED: URGENT (' + reason + '). ' + (/no follow.?up/i.test(rest) ? '' : rest)).trim().substring(0, 240);
+      }
+      return (cur + ' URGENT: ' + reason + '.').trim().substring(0, 240);
+    }
+  };
+}
+function personUrgentHintFromConv_(conversation, opts) {
+  if (!PERSON_URGENT_ON_) return '';
+  try {
+    const k = personCallerKey_(opts && opts.from);
+    const rec = k ? RECENT_CALLERS_.get(k) : null;
+    return personUrgentHint_({ conversation: conversation || [], from: opts && opts.from, repeatCall: (rec && rec.repeat) || null });
+  } catch (e) { console.error('D-20261208-12 hint skipped:', e && e.message); return ''; }
+}
+function personUrgentHint_(session) {
+  if (!PERSON_URGENT_ON_ || !session || !personUrgentDue_(session)) return '';
+  const n = personAskCount_(session);
+  const why = session.repeatCall ? ('this caller called again ' + session.repeatCall.minutes + ' minute(s) after an earlier call and is asking for a person') : ('this caller has asked for a person ' + n + ' times');
+  return '\n\nTHIS TURN ONLY (D-20261208-12): ' + why + '. Say plainly: "I\'m sorry, I can\'t transfer calls from this line, and I don\'t want you to keep waiting. I\'ll mark this urgent so the office calls you back first." While the office is open give the extension once; when it is closed say so and take the message. Ask only for what is still missing (first name, then the message). Never say "I have your message" unless the caller actually told you a message. If they don\'t want to leave a message, say "No problem" and close politely.';
+}
 function officeRequestIntent_(text, opts) {
   opts = opts || {};
   const norm = normalizeLoopText_(text);
@@ -5174,6 +5345,11 @@ function officeRequestIntent_(text, opts) {
   if (STAFF_EXT1_ON_) {
     const staffAsk = staffNameAsk_(norm);
     if (staffAsk) return { intent: 'office', spanish: staffAsk.spanish, staff: staffAsk.staff };
+  }
+  // D-20261208-12 (leads 200187, 200189, 200191): "Just transfer me.", "Connect me...", "Speak to an associate." Off unless LEO_PERSON_ASK_URGENT=true.
+  if (PERSON_URGENT_ON_) {
+    const extraP = personAskExtra_(norm);
+    if (extraP) return extraP;
   }
   return null;
 }
@@ -5595,6 +5771,7 @@ function runLoopGuardTurn_(session, nowMs) {
     // route failed for them, so take the message (TAKE THE MESSAGE rule).
     const secondOfficeAsk = classified.keyword.intent === 'office' && handoffGiven;
     const staffKey_ = classified.keyword.staff || '';   // D-20261207-02
+    const urgentAsk_ = PERSON_URGENT_ON_ && classified.keyword.intent === 'office' && personUrgentDue_(session);   // D-20261208-12
     if (secondOfficeAsk) classified.keyword = { intent: 'message', spanish: classified.keyword.spanish };
     let raw = loopGuardKeywordReply_(session, classified.keyword.intent, replyLang, nowMs, staffKey_);
     if (classified.keyword.intent === 'office') g.officeHandoffGiven = true;
@@ -5604,6 +5781,12 @@ function runLoopGuardTurn_(session, nowMs) {
       if (loopGuardCapturedName_(session) || !nameAskAllowed_(session)) { raw = loopGuardLines_(replyLang, session).askMessage; g.messageAsked = true; }
       // D-20261123-01 fix 2: second ask for a person goes straight to the message, with open-now status.
       if (secondOfficeAsk) { raw = (staffKey_ && STAFF_EXT1_ON_ && STAFF_EXT1_TABLE_[staffKey_]) ? staffSecondAskLine_(session, replyLang, loopGuardNow_(session, nowMs), staffKey_) : officeSecondAskLine_(session, replyLang, nowMs); if (loopGuardCapturedName_(session)) g.messageAsked = true; }
+    }
+    if (urgentAsk_) {   // D-20261208-12: 2nd ask, or 1st ask on a repeat call within 15 minutes
+      raw = personUrgentLine_(session, replyLang, loopGuardNow_(session, nowMs), staffKey_);
+      g.messageFlow = true; g.officeHandoffGiven = true;
+      if (loopGuardCapturedName_(session) || !nameAskAllowed_(session)) g.messageAsked = true;
+      session.personUrgent = true;
     }
     if (classified.keyword.intent === 'goodbye') {
       const spoken = commitLoopGuardReply_(session, maybePrependSoftCap_(session, raw, nowMs), {});
@@ -5700,9 +5883,27 @@ function interceptAfterUserTurn_(session, opts) {
   // D-20261127-04: after Leo's goodbye, a wrap-up turn ends the call politely (no name re-ask).
   const afterBye = postGoodbyeIntercept_(session, nowMs);
   if (afterBye) return afterBye;
+  // D-20261208-12: the caller says no message right after Leo's urgent line. Off unless LEO_PERSON_ASK_URGENT=true.
+  const urgentDecline = personUrgentDeclineIntercept_(session, nowMs);
+  if (urgentDecline) return urgentDecline;
   const guard = runLoopGuardTurn_(session, nowMs);
   if (guard) return guard;
   return null;
+}
+function personUrgentDeclineIntercept_(session, nowMs) {
+  if (!PERSON_URGENT_ON_ || !session || !session.personUrgentSaid) return null;
+  const lastA = lastTurnByRole_(session, 'assistant') || '';
+  if (!/\b(mark this urgent|marked this urgent|marcaré como urgente|marqué como urgente)\b/i.test(lastA)) return null;
+  const norm = normalizeLoopText_(lastTurnByRole_(session, 'user') || '');
+  if (!norm || !(PERSON_NO_MESSAGE_RE_.test(norm) || /^(no|nope|no thanks|no thank you|no gracias|nah|no no)$/.test(norm))) return null;
+  const g = ensureLoopGuardState_(session, nowMs);
+  g.userTurns = userTurnCount_(session);
+  const spoken = commitLoopGuardReply_(session, personUrgentDeclineLine_(session, !!session.isSpanish, nowMs), {});
+  g.saveRequested = true;
+  g.hungUp = true;
+  g.lastStep = 'goodbye';
+  logLoopGuardStep_(session, 'person_urgent_decline');
+  return { spoken: spoken, intercepted: 'person_urgent_decline', hungUp: true, leadSnapshot: null };
 }
 
 function sendConversationRelayEnd_(ws) {
@@ -6757,6 +6958,17 @@ async function postLeadToDashboard(session) {
   if (ai_action_final) console.log(`Call action: ${ai_action_final}`);
   if (TOUR_LINK_EVERY_ON_) { try { summary = tourLinkLeadNote_(session) + summary; } catch (e) { console.error('D-20261208-11 lead note skipped:', e && e.message); } }
 
+  // D-20261208-12: a caller who asked for a person twice, or called back within 15 minutes and asked, is an urgent callback.
+  // Off unless LEO_PERSON_ASK_URGENT=true. Text only (lead-api.php has no priority field): Callbacks / Needs you list
+  // ai_action that starts with "CALLBACK REQUESTED".
+  if (PERSON_URGENT_ON_) {
+    try {
+      noteLeoCallEnd_(session, loopGuardNow_(session));   // Date.now() on live calls (loopGuardNow is only set by tests)
+      const urg = personUrgentLeadTag_(session, leadStatus);
+      if (urg) { summary = urg.notes + summary; ai_action_final = urg.action(ai_action_final); }
+    } catch (e) { console.error('D-20261208-12 lead tag skipped:', e && e.message); }
+  }
+
   try {
     const res = await fetch(LEAD_API_URL, {
       method: 'POST',
@@ -7624,6 +7836,7 @@ fastify.register(async function(fastify) {
           });
           ws.callSid = callSid;
           console.log(`Call started: ${callSid} To:${to} From:${from} Property:${property.short}`);
+          noteLeoCallStart_(sessions.get(callSid), Date.now());   // D-20261208-12 (no-op unless LEO_PERSON_ASK_URGENT=true)
           // Pass 17: silence watchdog, max call length, Twilio timeLimit backstop.
           if (CALL_LIMITS_ENABLED) {
             initCallLimits_(sessions.get(callSid), Date.now());
