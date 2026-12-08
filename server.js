@@ -7090,7 +7090,8 @@ async function postLeadToDashboard(session) {
   // D-20261208-13: priority words on a resident or maintenance call (towing, no heat, locked out). Off unless LEO_RESIDENT_CUES=true.
   {
     const prio = (!fbFields && leadStatus !== SPAM_LEAD_STATUS && (leadStatus === RESIDENT_LEAD_STATUS || isMaintenanceCall(session.conversation, {}) || (nonLead && nonLead.kind === 'resident'))) ? residentPriorityCue_(session.conversation) : '';
-    if (prio) {
+    // The after-hours lockout flag (D-20261127-01 b) already marks these as MAINTENANCE EMERGENCY; never stack a second flag on it.
+    if (prio && !/^AFTER-HOURS LOCKOUT/.test(summary) && !/MAINTENANCE EMERGENCY/i.test(ai_action_final || '')) {
       summary = 'RESIDENT PRIORITY (D-20261208-13): caller said "' + prio + '". Call back first.\n' + summary;
       const tag = 'PRIORITY: caller said ' + prio + '.';
       ai_action_final = (String(ai_action_final || '').trim().substring(0, 240 - tag.length - 1) + ' ' + tag).trim();
