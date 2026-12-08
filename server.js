@@ -1253,6 +1253,150 @@ function prospectIntakeState_(conversation) {
 // maintenance, message or office-handoff calls.
 const INTAKE_CLOSE_RE_ = /(looking forward to meeting you|reach out anytime|thank you for calling|thanks for calling|have a (great|good|nice|wonderful) (day|night|evening|afternoon|weekend)|\bgoodbye\b|\bbye\b|espero conocerle|gracias por (su )?llamada|gracias por llamar|que tenga (un )?(buen|excelente|lindo)|\badi[oó]s\b)/i;
 const INTAKE_ANYTHING_ELSE_RE_ = /(is there )?anything else (i can|i could|that i can) help (you )?with[^?]*\?|algo m[aá]s en (lo )?que (le )?(pueda|puedo) ayudar[^?]*\?/i;
+// ---------- D-20261208-11 (STAGED, not deployed): tour link by text on every leasing call ----------
+// Marketing plan Dec 9-15 top priority: "Leo offering to text the tour link on every leasing call." Leo call review Dec 8
+// (leads 200129, 200133, 200165): prospects asked about price or availability and the call ended without the tour link.
+// With LEO_TOUR_LINK_EVERY_CALL=true:
+//  - a per-turn hint tells the model to offer the tour link text once after leasing interest (price, availability, a tour ask);
+//  - if the model's reply to a leasing caller is a close and the link was never offered, sent, declined or a tour booked, the
+//    close is replaced by the offer (same pattern as D-20261123-01 fix 3);
+//  - a yes to that offer is answered before the model: "Great, I am sending you the tour link right now." plus the first name
+//    ask (or "anything else"), and the same tour text the live code sends goes out (sendTourLinkFromIntercept_);
+//  - the lead notes say "TOUR LINK TEXTED (D-20261208-11) at <time> AZ: <link>" (or that the caller said no).
+// Not for residents, maintenance, vendors, spam, message or office-handoff calls. Off unless LEO_TOUR_LINK_EVERY_CALL is true.
+const TOUR_LINK_EVERY_ON_ = String(process.env.LEO_TOUR_LINK_EVERY_CALL || '').trim().toLowerCase() === 'true';
+const TOUR_LINK_OFFER_EN_ = 'Would you like me to text you the tour booking link so you can pick a time?';
+const TOUR_LINK_OFFER_ES_ = '¿Quiere que le envíe por mensaje de texto el enlace para reservar su recorrido?';
+const TOUR_LINK_YES_EN_ = 'Great, I am sending you the tour link right now.';
+const TOUR_LINK_YES_ES_ = 'Perfecto, estoy enviándole el enlace del recorrido ahora mismo.';
+const TOUR_BOOKED_SAID_RE_ = /\b(you'?re (all )?(set|booked) for|your tour is (booked|set|scheduled|confirmed)|i('ve| have) booked|booked (you|your tour)|tour (is )?confirmed|le reserv[eé]|qued[oó] (agendad|reservad)|su recorrido (est[aá]|qued[oó]) (reservado|agendado|confirmado))/i;
+function tourLinkOfferLine_(text) {
+  if (!text || !offersToText(text)) return false;
+  const flat = String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (detectSmsIntent(text)) return false;   // a sending line, not an offer
+  return /\b(tour|booking|book|schedule|recorrido|visita|cita|reservar|agendar)\b/.test(flat);
+}
+function tourLinkState_(conversation, session) {
+  const conv = conversation || [];
+  let offers = 0, sent = false, declined = false, booked = false, lastWasOffer = false;
+  for (const m of conv) {
+    if (!m || (m.role !== 'assistant' && m.role !== 'user')) continue;
+    const c = String(m.content || '');
+    if (m.role === 'assistant') {
+      lastWasOffer = tourLinkOfferLine_(c);
+      if (lastWasOffer) offers += 1;
+      if (detectSmsIntent(c) === 'tour') sent = true;
+      if (TOUR_BOOKED_SAID_RE_.test(c)) booked = true;
+      continue;
+    }
+    if (lastWasOffer && !isConsentAffirmative(c) && /\b(no|nope|not now|no thanks|no thank you|im good|i'?m good|i'?m ok|no gracias|ahorita no|todavia no|todavía no)\b/i.test(c)) declined = true;
+    lastWasOffer = false;
+  }
+  if (session && Array.isArray(session.sent) && session.sent.includes('tour')) sent = true;
+  if (session && session.tourState && session.tourState.booked) booked = true;
+  return { offers, sent, declined, booked };
+}
+// Leasing interest has to be explicit (price, availability, a bedroom size, a tour, applying); "rent" or "apartment" alone is not,
+// because residents say both (leads 200131, 200169).
+const TOUR_LINK_LEASING_RE_ = /\b(how much|price|prices|pricing|cost|available|availability|vacanc\w*|vacant|(1|2|3|one|two|three)[ -]?(bed|beds|bedroom|bedrooms|br)|studio|tour|come (see|look|by)|see the (apartment|unit|place|property)|looking (for|at) (an |a |the )?(apartment|place|unit|rental|home)|need (an |a )?(apartment|place)|move in|moving|apply|application|section 8|voucher|waitlist|waiting list|cuanto|precio|disponible|disponibilidad|recamaras?|recorrido|visita|busco|aplicar|mudarme|mudarnos)\b/;
+const TOUR_LINK_RESIDENT_VETO_RE_ = /\b(already (moved|live|living)|i live (here|there|in)|we live (here|there|in)|my (unit|apartment|rent)|under the lease|rent money|pay(ing)? (the |my |our )?(other )?(portion of the )?rent|maintenance|work order|repair|broken|leak\w*|filter|screen|(apartment|unit|apt) [a-z]? ?\d|ya (vivo|me mude)|mi (apartamento|departamento|renta)|scheduled to move in|my move in|submitted (my|the|an) application|already applied|i (already )?applied|got approved|been approved|my application|ya (aplique|llene la solicitud))\b/;   // already past the tour (leads 200134, 200154)
+function tourLinkLeasingCall_(conversation) {
+  const conv = conversation || [];
+  if (!conv.some(m => m && m.role === 'user')) return false;
+  if (!prospectIntakeState_(conv).prospect) return false;
+  const callers = normalizeForMatch_(callerTurnsText_(conv));
+  if (!TOUR_LINK_LEASING_RE_.test(callers) || TOUR_LINK_RESIDENT_VETO_RE_.test(callers)) return false;
+  const leo = (conv || []).filter(m => m && m.role === 'assistant').map(m => String(m.content || '')).join('\n');
+  if (/\b(maintenance (line|team)|extension three|extensión tres|mantenimiento)\b/i.test(leo)) return false;
+  if (isMaintenanceCall(conv, { recentUserTurns: 3 })) return false;
+  if (classifyNonLeadCall_(conv) || spamCall_(conv)) return false;
+  if (NONLEAD_TAG_ON_ && nonLeadBusinessCall_(conv)) return false;
+  if (residentServiceCall_(conv) || currentResidentCall_(conv)) return false;
+  return true;
+}
+function tourLinkEveryHint_(conversation, opts) {
+  if (!TOUR_LINK_EVERY_ON_) return '';
+  try {
+    if (!tourLinkLeasingCall_(conversation)) return '';
+    const st = tourLinkState_(conversation, null);
+    if (st.sent || st.booked || st.declined || st.offers >= 2) return '';
+    const es = !!(opts && opts.isSpanish);
+    return '\n\nTHIS CALL (D-20261208-11): this caller is interested in leasing. After you answer what they asked, offer ONCE to text the tour booking link' + (st.offers ? ' (you already offered once; do not offer again unless they bring up a tour)' : '') + ': "' + (es ? TOUR_LINK_OFFER_ES_ : TOUR_LINK_OFFER_EN_) + '" ' +
+      'If they say yes, say exactly "' + (es ? TOUR_LINK_YES_ES_ : TOUR_LINK_YES_EN_) + '" and then ask for their first name if you do not have it. If they would rather book a time on this call, you may book it. If they say no, do not offer again. Before the call ends, make sure you have their first name.';
+  } catch (e) { console.error('D-20261208-11 hint skipped:', e && e.message); return ''; }
+}
+// Commit filter: a leasing call that is about to close without the tour link gets the offer instead of the close.
+function ensureTourLinkBeforeClose_(text, session, opts) {
+  opts = opts || {};
+  const t = String(text || '');
+  if (!TOUR_LINK_EVERY_ON_ || !t.trim() || !session) return t;
+  try {
+    const conv = session.conversation || [];
+    if (!tourLinkLeasingCall_(conv)) return t;
+    const g = session.loopGuard;
+    if (g && (g.messageFlow || g.hungUp)) return t;
+    if (officeLineAlreadyGiven_(session)) return t;
+    const lastUser = recentUserTurns_(conv, 1).join(' ');
+    if (officeRequestIntent_(lastUser) || isBareMessageRequest_(lastUser)) return t;
+    if (tourLinkOfferLine_(t) || detectSmsIntent(t) || TOUR_BOOKED_SAID_RE_.test(t)) return t;
+    const st = tourLinkState_(conv, session);
+    if (st.sent || st.booked || st.declined || st.offers > 0 || session.tourLinkCloseOffered) return t;
+    const sents = splitSentences_(t);
+    const isClose = (sn) => INTAKE_CLOSE_RE_.test(sn) || INTAKE_ANYTHING_ELSE_RE_.test(sn);
+    if (!sents.some(isClose)) return t;
+    if (sents.some(sn => /\?/.test(sn) && !isClose(sn))) return t;
+    const es = replyIsSpanish_(t, !!(opts.isSpanish || session.isSpanish));
+    session.tourLinkCloseOffered = true;
+    const kept = sents.filter(sn => !isClose(sn));
+    return (kept.length ? kept.join(' ') + ' ' : '') + (es ? 'Antes de despedirnos, ' + TOUR_LINK_OFFER_ES_.replace(/^¿Quiere/, '¿quiere') : 'Before you go, ' + TOUR_LINK_OFFER_EN_.replace(/^Would/, 'would'));
+  } catch (e) { console.error('D-20261208-11 close filter skipped:', e && e.message); return t; }
+}
+// Pre-model intercept: an unambiguous yes to Leo's own tour link offer. The socket handler sends the text
+// (sendTourLinkFromIntercept_) when the result carries sendTourLink.
+function tourLinkYesIntercept_(session) {
+  if (!TOUR_LINK_EVERY_ON_ || !session || !session.from) return null;
+  if (Array.isArray(session.sent) && session.sent.includes('tour')) return null;
+  const lastA = String(lastTurnByRole_(session, 'assistant') || '');
+  const flatA = lastA.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const offerEn = TOUR_LINK_OFFER_EN_.replace(/^Would/, 'would').toLowerCase().replace(/\?$/, '');
+  const offerEs = TOUR_LINK_OFFER_ES_.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/^¿quiere/, 'quiere').replace(/\?$/, '');
+  if (!(flatA.includes(offerEn) || flatA.includes(offerEs))) return null;
+  if (!/\?\s*$/.test(lastA)) return null;   // the offer must be the question the caller is answering
+  const said = String(lastTurnByRole_(session, 'user') || '');
+  if (!isConsentAffirmative(said) || /\b(or|o)\b/i.test(said) || said.split(/\s+/).length > 12) return null;
+  const es = !!session.isSpanish || flatA.includes(offerEs);
+  session.smsConsent = true;
+  const named = !!loopGuardCapturedName_(session) || !nameAskAllowed_(session);
+  const reply = es
+    ? TOUR_LINK_YES_ES_ + (named ? ' ¿Hay algo más en lo que le pueda ayudar?' : ' ¿Me puede dar su nombre?')
+    : TOUR_LINK_YES_EN_ + (named ? ' Is there anything else I can help you with?' : " And what's your first name?");
+  const spoken = commitLoopGuardReply_(session, reply, {});
+  return { spoken: spoken, intercepted: 'tour_link_yes', hungUp: false, sendTourLink: true };
+}
+async function sendTourLinkFromIntercept_(session) {
+  if (!TOUR_LINK_EVERY_ON_ || !session || !session.from) return false;
+  session.sent = session.sent || [];
+  if (session.sent.includes('tour')) return false;
+  try {
+    session.sent.push('tour');
+    session.tourLinkTextedAt = Date.now();
+    const { property, to, from } = session;
+    await sendSms(from, to, `Here's the link to book your tour at ${property.name}:\n${tourLinkFor_(property, session.isSpanish)}\n\nWe look forward to seeing you! Reply STOP to unsubscribe.`);
+    return true;
+  } catch (e) { console.error('D-20261208-11 tour link send failed:', e && e.message); return false; }
+}
+function tourLinkLeadNote_(session) {
+  if (!TOUR_LINK_EVERY_ON_ || !session) return '';
+  const link = tourLinkFor_(session.property, !!session.isSpanish);
+  if (session.tourLinkTextedAt) {
+    const at = new Date(session.tourLinkTextedAt).toLocaleTimeString('en-US', { timeZone: 'America/Phoenix', hour: 'numeric', minute: '2-digit' });
+    return 'TOUR LINK TEXTED (D-20261208-11) at ' + at + ' AZ: ' + link + '\n';
+  }
+  const st = tourLinkState_(session.conversation || [], session);
+  if (st.declined && tourLinkLeasingCall_(session.conversation || [])) return 'TOUR LINK OFFERED (D-20261208-11): caller said no to the text.\n';
+  return '';
+}
+
 function ensureIntakeBeforeClose_(text, session, opts) {
   opts = opts || {};
   const t = String(text || '');
@@ -1909,6 +2053,7 @@ function buildTurnSystemHints(conversation, opts) {
   suffix += lockoutAfterHoursHint_(conversation, opts);   // D-20261127-01 (b)
   suffix += officeTurnHints_(conversation, opts);
   suffix += nonLeadHint_(conversation, opts);
+  suffix += tourLinkEveryHint_(conversation, opts);           // D-20261208-11 (off unless LEO_TOUR_LINK_EVERY_CALL=true)
   suffix += housingReferralHint_(conversation, opts);
   suffix += prospectIntakeHint_(conversation, opts);
   suffix += petFollowupHint_(conversation, opts);
@@ -2891,6 +3036,7 @@ function commitAssistantReply(session, rawText, opts) {
   spoken = fixSpanishNumerals_(spoken, opts);
   spoken = ensureQuoteQualifier_(spoken, Object.assign({ quoteQualifierEn: storeQ.en, quoteQualifierEs: storeQ.es }, opts));
   spoken = ensureMaintenanceExtension_(spoken, session.conversation, opts);
+  spoken = ensureTourLinkBeforeClose_(spoken, session, opts); // D-20261208-11 (off unless LEO_TOUR_LINK_EVERY_CALL=true)
   spoken = ensureIntakeBeforeClose_(spoken, session, opts);   // D-20261123-01 fix 3
   spoken = ensureResidentClose_(spoken, session, opts);       // D-20261130-03
   spoken = rewriteMenuAfterName_(spoken, session, opts);      // D-20261124-14
@@ -5548,6 +5694,9 @@ function interceptAfterUserTurn_(session, opts) {
     }
     return { spoken: cbSpoken, intercepted: 'callback_readback', hungUp: false };
   }
+  // D-20261208-11: a yes to Leo's tour link offer (off unless LEO_TOUR_LINK_EVERY_CALL=true).
+  const tourYes = tourLinkYesIntercept_(session);
+  if (tourYes) return tourYes;
   // D-20261127-04: after Leo's goodbye, a wrap-up turn ends the call politely (no name re-ask).
   const afterBye = postGoodbyeIntercept_(session, nowMs);
   if (afterBye) return afterBye;
@@ -6606,6 +6755,7 @@ async function postLeadToDashboard(session) {
 
   if (ai_summary)      console.log(`Call summary: ${ai_summary.substring(0, 100)}...`);
   if (ai_action_final) console.log(`Call action: ${ai_action_final}`);
+  if (TOUR_LINK_EVERY_ON_) { try { summary = tourLinkLeadNote_(session) + summary; } catch (e) { console.error('D-20261208-11 lead note skipped:', e && e.message); } }
 
   try {
     const res = await fetch(LEAD_API_URL, {
@@ -7263,6 +7413,7 @@ async function finishLeoTurn_(session, ws, fullResponse, text) {
       session.sent.push(intent);
       const { property, to, from } = session;
       if (intent === 'tour') {
+        if (TOUR_LINK_EVERY_ON_) session.tourLinkTextedAt = Date.now();   // D-20261208-11: time for the lead notes
         await sendSms(from, to, `Here's the link to book your tour at ${property.name}:\n${tourLinkFor_(property, session.isSpanish)}\n\nWe look forward to seeing you! Reply STOP to unsubscribe.`);
       } else if (intent === 'apply') {
         await sendSms(from, to, APPLY_TEXT_NOW_ON_ ? applySmsBody_(property, !!session.isSpanish) : `Here's your application link for ${property.name}:\n${property.apply_link || APPLY_LINK}\n\nOnce submitted, our leasing team will follow up with you. Reply STOP to unsubscribe.`);   // D-20261201-02 C
@@ -7563,6 +7714,7 @@ fastify.register(async function(fastify) {
               console.log((intercepted.intercepted || 'guard') + ' intercepted');
               ws.send(JSON.stringify({ type: 'text', token: speakableReply_(intercepted.spoken, session.isSpanish), last: true }));
             }
+            if (intercepted.sendTourLink) await sendTourLinkFromIntercept_(session);   // D-20261208-11 (only set when LEO_TOUR_LINK_EVERY_CALL=true)
             if (intercepted.hungUp) {
               await maybePostAndHangUpFromGuard_(session, ws, intercepted);
             }
