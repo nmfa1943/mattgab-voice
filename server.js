@@ -3179,6 +3179,7 @@ function commitAssistantReply(session, rawText, opts) {
   spoken = residentNoPitch_(spoken, session, opts);           // D-20261208-13 (off unless LEO_RESIDENT_CUES=true)
   spoken = personNoFalseMessage_(spoken, session);            // D-20261208-12 (off unless LEO_PERSON_ASK_URGENT=true)
   spoken = enforceOpenNowTruth_(spoken, session, opts);        // D-20261207-01 (off unless LEO_OPEN_NOW_GUARD=true)
+  spoken = nameGateCommit_(spoken, session, opts);             // D-20261210-09 (off unless LEO_NAME_CALLBACK_FIRST=true)
   session.conversation = session.conversation || [];
   session.conversation.push({ role: 'assistant', content: spoken });
   session.replyCommitted = true;
@@ -5989,6 +5990,289 @@ function maybeLoopGuardHardCap_(session, nowMs) {
   return finishLoopGuardHangup_(session, 'D', stallCloseLine_(session), nowMs);
 }
 
+// ---------- D-20261210-09 (STAGED, not deployed): first name and callback number before the office line, and before a call ends ----------
+// Leads 200204, 200207, 200208 and 200209 (Dec 9 and 10 2026) were all saved with no caller name: Leo gave the office number (and, on
+// 200209, a blocked caller ID left no number at all) and the call ended before anyone had a name or a callback number. With
+// LEO_NAME_CALLBACK_FIRST=true:
+//  - before Leo says the office number (a request for a person, the office or a named staff member, while the office is open) it gets
+//    the caller's first name, then confirms the callback number with the existing read-back (the number they are calling from, or the
+//    number they give; a restricted or blocked caller ID gets "what number should the team call you back at"), then gives the office
+//    line and offers the message;
+//  - before Leo ends a leasing, message or resident call it asks for whichever of the two is still missing;
+//  - a caller who dodges is asked once more (two asks per item, never a third); after that Leo carries on exactly as before;
+//  - never for maintenance calls, vendor or sales calls, or once the office line has already been given on the call.
+// Off unless LEO_NAME_CALLBACK_FIRST is exactly true.
+const NAME_CB_FIRST_ON_ = String(process.env.LEO_NAME_CALLBACK_FIRST || '').trim().toLowerCase() === 'true';
+const GATE_MAX_ASKS_ = 2;
+function nameGateLines_(es, firstName, goodbye) {
+  const nm = firstName ? String(firstName).split(/\s+/)[0] : '';
+  const cbBase = loopGuardLinesBase_(es).askCallback;
+  if (es) return {
+    name1: goodbye ? 'Antes de que cuelgue, ¿me puede dar su nombre?' : 'Claro. Antes de darle el número de la oficina, ¿me puede dar su nombre?',
+    name2: 'Solo necesito su nombre para que el equipo sepa a quién llamar. ¿Me puede dar su nombre, por favor?',
+    cb1: (nm ? 'Gracias, ' + nm + '. ' : '') + (goodbye ? 'Antes de que cuelgue, ' + cbBase.charAt(0).toLowerCase() + cbBase.slice(1) : cbBase),
+    cb2: 'Solo para confirmar, ¿es este el mejor número para devolverle la llamada?',
+    rs1: (nm ? 'Gracias, ' + nm + '. ' : '') + 'No veo un número en esta llamada. ¿Cuál es el mejor número para que el equipo le devuelva la llamada, empezando con el código de área?',
+    rs2: 'Todavía necesito un número para que el equipo le devuelva la llamada. ¿Cuál es, empezando con el código de área?'
+  };
+  return {
+    name1: goodbye ? 'Before you go, can I get your first name?' : 'Of course. Before I give you the office number, can I get your first name?',
+    name2: 'I just need a first name so the team knows who to ask for. Can I get your first name?',
+    cb1: (nm ? 'Thanks, ' + nm + '. ' : '') + (goodbye ? 'Before you go, is the number you\'re calling from the best one for a callback?' : cbBase),
+    cb2: 'Just to be sure the team can reach you, is the number you\'re calling from the best one for a callback?',
+    rs1: (nm ? 'Thanks, ' + nm + '. ' : '') + 'I don\'t see a number on this call. What\'s the best number for the team to call you back, starting with the area code?',
+    rs2: 'I still need a number so the team can call you back. What number should they call, starting with the area code?'
+  };
+}
+function nameGateAllLines_() {
+  const out = [];
+  [false, true].forEach(es => [false, true].forEach(gb => { const l = nameGateLines_(es, '', gb); Object.keys(l).forEach(k => out.push({ k: k, norm: normalizeLoopText_(l[k]) })); }));
+  return out;
+}
+let NAME_GATE_LINES_CACHE_ = null;
+function nameGateAskKind_(text) {   // 'name' | 'cb' | '' for one assistant turn
+  const n = normalizeLoopText_(String(text || '').replace(/\[cut off by caller\]/g, ''));
+  if (!n) return '';
+  NAME_GATE_LINES_CACHE_ = NAME_GATE_LINES_CACHE_ || nameGateAllLines_();
+  const hit = NAME_GATE_LINES_CACHE_.find(l => l.norm && n.indexOf(l.norm) !== -1);
+  if (!hit) return '';
+  return /^name/.test(hit.k) ? 'name' : 'cb';
+}
+function nameGateAskCounts_(session) {
+  const turns = (session && Array.isArray(session.conversation)) ? session.conversation : [];
+  let name = 0, cb = 0;
+  turns.forEach(m => {
+    if (!m || m.role !== 'assistant') return;
+    const k = nameGateAskKind_(m.content);
+    if (k === 'name') name++;
+    else if (k === 'cb' || assistantAskedCallingFromBest_(m.content)) cb++;
+  });
+  return { name: name, cb: cb };
+}
+function nameGateRestricted_(session) { return !normalizeUsPhone_(session && session.from); }
+function nameGateCbDone_(session) {
+  const cb = session && session.callbackReadback;
+  return !!(cb && cb.phase === 'done' && (cb.status === 'caller_id' || cb.status === 'confirmed' || cb.status === 'unconfirmed'));
+}
+// What is still missing and may still be asked: { name, cb, nameAsks, cbAsks, needName, needCb }
+// A role word or a refusal is never a name ("Or manager." was saved as the name on lead 200209).
+const GATE_NOT_NAME_RE_ = /\b(manager|management|leasing|office|operator|representative|rep|person|human|someone|somebody|anyone|agent|supervisor|associate|desk|number|connect|transfer|speak|talk|nobody|nothing|none|no|nope|not|dont|just|give|gerente|oficina|persona|representante|alguien|numero|nadie)\b/;
+function nameGateName_(session) {
+  // The answer right after a name question (from the gate or the live message flow): one to three words, not a role word or a refusal.
+  const conv = (session && Array.isArray(session.conversation)) ? session.conversation : [];
+  for (let i = conv.length - 1; i > 0; i--) {
+    const m = conv[i], prev = conv[i - 1];
+    if (!m || m.role !== 'user' || !prev || prev.role !== 'assistant') continue;
+    const pk = String(prev.content || '');
+    if (!(nameGateAskKind_(pk) === 'name' || /first name/i.test(pk) || /\bnombre\b/i.test(pk))) continue;
+    let ans = String(m.content || '').trim().split(/[.,!?;]/)[0].replace(/^\s*(?:it'?s|it is|this is|my name is|my name's|i am|i'm|im|me llamo|mi nombre es|soy|es)\s+/i, '').trim();
+    const words = ans.split(/\s+/).filter(Boolean);
+    if (!words.length || words.length > 3) continue;
+    const cand = words[0];
+    if (!/^[A-Za-z\u00c0-\u017f][A-Za-z\u00c0-\u017f'\u2019-]{1,20}$/.test(cand)) continue;
+    if (GATE_NOT_NAME_RE_.test(normalizeLoopText_(ans))) continue;
+    let ok = false;
+    try { ok = isValidName_(cand); } catch (e) { ok = false; }
+    if (ok) return cand.charAt(0).toUpperCase() + cand.slice(1);
+  }
+  const n = loopGuardCapturedName_(session) || '';
+  if (n) return GATE_NOT_NAME_RE_.test(normalizeLoopText_(n)) ? '' : n;
+  // a caller who introduced themselves on their own ("This is Sam.", "My name is Dana.") does not get asked again
+  const turns = (session && Array.isArray(session.conversation)) ? session.conversation : [];
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const m = turns[i];
+    if (!m || m.role !== 'user') continue;
+    const mm = String(m.content || '').match(/\b(?:my name is|my name's|this is|me llamo|mi nombre es|soy)\s+([A-Za-z\u00c0-\u017f][A-Za-z\u00c0-\u017f'\u2019-]{1,20})\b/i);
+    if (!mm) continue;
+    const cand = mm[1];
+    if (/^(a|an|the|calling|looking|interested|regarding|about|just|not|with|from|at|in|for|here|there|your|my|an?|un|una|el|la)$/i.test(cand)) continue;
+    let ok = false;
+    try { ok = isValidName_(cand) && !GATE_NOT_NAME_RE_.test(normalizeLoopText_(cand)); } catch (e) { ok = false; }
+    if (ok) return cand;
+  }
+  return '';
+}
+function nameGateState_(session) {
+  const asks = nameGateAskCounts_(session);
+  const name = nameGateName_(session);
+  const cbDone = nameGateCbDone_(session);
+  return { name: name, cbDone: cbDone, nameAsks: asks.name, cbAsks: asks.cb, needName: !name && asks.name < GATE_MAX_ASKS_, needCb: !cbDone && asks.cb < GATE_MAX_ASKS_ };
+}
+// A calls the gate never touches.
+function nameGateExcluded_(session) {
+  const conv = (session && session.conversation) || [];
+  try { if (session.aiFallback) return true; } catch (e) { /* ignore */ }
+  try { if (isMaintenanceCall(conv, { recentUserTurns: 3 })) return true; } catch (e) { return true; }
+  try { if (nonLeadBusinessCall_(conv)) return true; } catch (e) { return true; }
+  try { if (currentResidentCall_(conv)) return true; } catch (e) { return true; }
+  try { if (conv.some(m => m && m.role === 'user' && /\b(maintenance|mantenimiento|work order|repair|repairs|reparacion|reparaciones)\b/i.test(normalizeLoopText_(m.content || '')))) return true; } catch (e) { return true; }
+  return false;
+}
+// The caller's unresolved request for a person, the office or a named staff member, while the office line would be given now.
+function nameGatePendingOffice_(session, nowMs) {
+  if (!NAME_CB_FIRST_ON_ || !session || nameGateExcluded_(session)) return null;
+  if (officeLineAlreadyGiven_(session)) return null;
+  const conv = session.conversation || [];
+  const t = loopGuardNow_(session, nowMs);
+  let hit = null;
+  for (let i = conv.length - 1; i >= 0 && !hit; i--) {
+    const m = conv[i];
+    if (!m || m.role !== 'user') continue;
+    let kw = null;
+    try { kw = loopGuardKeywordIntent_(m.content || '', { property: session.property || null, nowMs: t }); } catch (e) { kw = null; }
+    if (kw && kw.intent === 'office') hit = kw;
+  }
+  if (!hit && session.nameGateWantsNumber) return { intent: 'office', spanish: !!session.isSpanish };   // the model tried to give the number (held back below)
+  if (!hit) return null;
+  const es = !!(session.isSpanish || hit.spanish);
+  const line = (hit.staff && STAFF_EXT1_ON_ && STAFF_EXT1_TABLE_[hit.staff]) ? staffExtLine_(hit.staff, es, t) : humanExtLine_(session, es, t);
+  if (!line) return null;   // the office is not open: the live message flow already asks for the name
+  return hit;
+}
+// The office line once the gate is satisfied or used up: status, number and extension, then the message offer with the name ask left out.
+function nameGateFinalLine_(session, es, nowMs, staffKey) {
+  const viola = messageForViola_(session);
+  if (staffKey && STAFF_EXT1_ON_ && STAFF_EXT1_TABLE_[staffKey]) {
+    const t = STAFF_EXT1_TABLE_[staffKey];
+    const st = staffExtState_(staffKey, nowMs);
+    const status = es ? st.es : st.en;
+    const ext = staffExtLine_(staffKey, es, nowMs);
+    return es ? status + ' ' + ext + ' O, si prefiere, le tomo un mensaje para ' + t.name + '. ¿Qué desea que le diga a ' + t.name + '?'
+              : status + ' ' + ext + ' Or I can take a message for ' + t.name + '. What would you like me to tell ' + t.name + '?';
+  }
+  const status = officeStatusLine_(session, es, nowMs);
+  const ext = humanExtLine_(session, es, nowMs);
+  const head = (status + (ext ? ' ' + ext : '')).trim();
+  if (!ext) return es ? head + ' Con gusto le tomo un mensaje para ' + (viola ? 'Viola' : 'el equipo') + '. ¿Qué desea que le diga ' + (viola ? 'a Viola' : 'al equipo') + '?'
+                      : head + ' I can take a message for ' + (viola ? 'Viola' : 'the team') + '. What would you like me to tell ' + (viola ? 'Viola' : 'them') + '?';
+  return es ? head + ' O, si prefiere, le tomo un mensaje para ' + (viola ? 'Viola' : 'el equipo') + '. ¿Qué desea que le diga ' + (viola ? 'a Viola' : 'al equipo') + '?'
+            : head + ' Or I can take a message for ' + (viola ? 'Viola' : 'the team') + '. What would you like me to tell ' + (viola ? 'Viola' : 'them') + '?';
+}
+// The next gate question for a state, or '' when nothing is left to ask.
+function nameGateNextAsk_(session, es, goodbye) {
+  const st = nameGateState_(session);
+  const L = nameGateLines_(es, st.name, !!goodbye);
+  if (st.needName) return st.nameAsks === 0 ? L.name1 : L.name2;
+  if (st.needCb) {
+    if (nameGateRestricted_(session)) return st.cbAsks === 0 ? L.rs1 : L.rs2;
+    return st.cbAsks === 0 ? L.cb1 : L.cb2;
+  }
+  return '';
+}
+const GATE_TOPIC_RE_ = /\b(price|prices|rent|cost|how much|tour|tours|apply|application|available|availability|bedroom|bedrooms|hours|open|pet|pets|dog|dogs|deposit|precio|renta|cuanto|recorrido|disponible|horario)\b/;
+// The caller says bye (the loop guard would answer "Thank you for calling. Goodbye." and hang up): the name or callback number comes first.
+function nameGateGoodbyeIntercept_(session, nowMs) {
+  if (nameGateExcluded_(session) || inActiveCallbackReadback_(session)) return null;
+  if (session.loopGuard && session.loopGuard.hungUp) return null;
+  if (userTurnCount_(session) < 2 || leoSaidGoodbye_(session)) return null;
+  const lastUser = lastTurnByRole_(session, 'user');
+  let kw = null;
+  try { kw = loopGuardKeywordIntent_(lastUser, { property: session.property || null, nowMs: loopGuardNow_(session, nowMs) }); } catch (e) { kw = null; }
+  if (!kw || kw.intent !== 'goodbye') return null;
+  const es = !!(session.isSpanish || kw.spanish);
+  const ask = nameGateNextAsk_(session, es, true);
+  if (!ask) return null;
+  noteLoopGuardProgress_(session, 'name_callback_gate_goodbye');
+  const out = commitLoopGuardReply_(session, ask, {});
+  const g2 = session.loopGuard;
+  if (g2) { g2.userTurns = userTurnCount_(session); const norm = normalizeLoopText_(lastUser); if (norm) g2.lastCallerNorm = norm; }
+  return { spoken: out, intercepted: 'name_callback_gate_goodbye', hungUp: false };
+}
+function nameGateIntercept_(session, nowMs) {
+  if (!NAME_CB_FIRST_ON_ || !session) return null;
+  const pending = nameGatePendingOffice_(session, nowMs);
+  if (!pending) return nameGateGoodbyeIntercept_(session, nowMs);
+  const lastUser = lastTurnByRole_(session, 'user');
+  const lastAsst = lastTurnByRole_(session, 'assistant');
+  const gateAsked = !!nameGateAskKind_(lastAsst) || assistantAskedCallingFromBest_(lastAsst);
+  let isRequest = false;
+  try { const kw = loopGuardKeywordIntent_(lastUser, { property: session.property || null, nowMs: loopGuardNow_(session, nowMs) }); isRequest = !!(kw && kw.intent === 'office'); } catch (e) { isRequest = false; }
+  if (!isRequest && !gateAsked) return null;
+  if (!isRequest && (/[?¿]/.test(lastUser) || loopGuardWordCount_(lastUser) >= 9 || GATE_TOPIC_RE_.test(normalizeLoopText_(lastUser)))) return null;   // a new question: the model answers it, the commit filter still guards the number
+  if (!isRequest && inActiveCallbackReadback_(session)) return null;
+  const es = !!(session.isSpanish || pending.spanish);
+  const t = loopGuardNow_(session, nowMs);
+  if (pending.spanish && !session.isSpanish) session.isSpanish = true;
+  let spoken = nameGateNextAsk_(session, es, false);
+  let kind = 'name_callback_gate';
+  if (!spoken) {
+    spoken = nameGateFinalLine_(session, es, t, pending.staff || '');
+    kind = 'name_callback_gate_done';
+    const g = ensureLoopGuardState_(session, nowMs); g.officeHandoffGiven = true;
+  }
+  noteLoopGuardProgress_(session, kind);
+  const out = commitLoopGuardReply_(session, spoken, {});
+  const g2 = session.loopGuard;
+  if (g2) { g2.userTurns = userTurnCount_(session); const norm = normalizeLoopText_(lastUser); if (norm) g2.lastCallerNorm = norm; }
+  return { spoken: out, intercepted: kind, hungUp: false };
+}
+// The scripted callback read-back just finished a caller's confirmation: if the gate was waiting on it, the office line follows.
+function nameGateAfterCallback_(session, nowMs) {
+  if (!NAME_CB_FIRST_ON_ || !session || !nameGateCbDone_(session)) return;
+  const pending = nameGatePendingOffice_(session, nowMs);
+  if (!pending) return;
+  const asks = nameGateAskCounts_(session);
+  if (!asks.name && !asks.cb) return;   // not a gate flow (a plain message-taking read-back)
+  if (nameGateState_(session).needName) return;   // the name is still wanted first
+  const turns = session.conversation;
+  const last = turns[turns.length - 1];
+  if (!last || last.role !== 'assistant') return;
+  const es = !!(session.isSpanish || pending.spanish);
+  const kept = splitSentences_(String(last.content || '')).filter(sn => !INTAKE_ANYTHING_ELSE_RE_.test(sn)).join(' ').trim();
+  last.content = (kept ? kept + ' ' : '') + nameGateFinalLine_(session, es, loopGuardNow_(session, nowMs), pending.staff || '');
+  ensureLoopGuardState_(session, nowMs).officeHandoffGiven = true;
+}
+const GATE_OFFICE_NUMBER_RE_ = /(six oh two|six zero two|seis cero dos)[ ,.-]*(nine nine seven|nueve nueve siete)[ ,.-]*(two nine two eight|dos nueve dos ocho)|\(?602\)?[ .-]?997[ .-]?2928/i;
+// Commit filter: the model never gives the office number, and never says goodbye, while the name or callback number is still wanted.
+function nameGateCommit_(spoken, session, opts) {
+  if (!NAME_CB_FIRST_ON_ || !session) return spoken;
+  try {
+    const text = String(spoken || '');
+    if (!text.trim() || nameGateExcluded_(session)) return spoken;
+    if (inActiveCallbackReadback_(session)) return spoken;
+    const es = !!((opts && opts.isSpanish) || session.isSpanish);
+    const t = loopGuardNow_(session);
+    const givesNumber = GATE_OFFICE_NUMBER_RE_.test(text) && !/(extension|extensi[oó]n) (three|3|tres)\b/i.test(text) && !/\b(maintenance|mantenimiento)\b/i.test(text);
+    if (givesNumber) {
+      if (officeLineAlreadyGiven_(session)) return spoken;
+      const ask = nameGateNextAsk_(session, es, false);
+      if (ask) { session.nameGateWantsNumber = true; console.log('Name and callback first (D-20261210-09): office number held back'); return ask; }
+      const g = ensureLoopGuardState_(session); g.officeHandoffGiven = true;
+      return spoken;
+    }
+    if (LEO_GOODBYE_RE_.test(text.replace(/\[cut off by caller\]/g, '')) && userTurnCount_(session) >= 1) {
+      if (leoSaidGoodbye_(session)) return spoken;
+      const ask = nameGateNextAsk_(session, es, true);
+      if (ask) { console.log('Name and callback first (D-20261210-09): goodbye held back'); return ask; }
+    }
+  } catch (e) { console.error('D-20261210-09 filter skipped:', e && e.message); }
+  return spoken;
+}
+function nameGateLeadNote_(session) {
+  if (!NAME_CB_FIRST_ON_ || !session) return '';
+  const asks = nameGateAskCounts_(session);
+  if (!asks.name && !asks.cb) return '';
+  const st = nameGateState_(session);
+  const bits = [];
+  bits.push(st.name ? 'name ' + String(st.name).split(/\s+/)[0] : 'name not given (asked ' + asks.name + ' time' + (asks.name === 1 ? '' : 's') + ')');
+  const cb = session.callbackReadback;
+  bits.push(nameGateCbDone_(session) ? 'callback number ' + (cb.status === 'unconfirmed' ? 'not confirmed' : 'confirmed') : 'callback number not confirmed (asked ' + asks.cb + ' time' + (asks.cb === 1 ? '' : 's') + ')');
+  if (nameGateRestricted_(session)) bits.push('caller ID was blocked');
+  return 'NAME AND CALLBACK (D-20261210-09): ' + bits.join(', ') + '.\n';
+}
+
+// A caller who will not give the callback number when asked to repeat it is not asked a third time: the read-back closes unconfirmed and the office line follows.
+function nameGateRepeatEscape_(session, nowMs) {
+  const cb = session.callbackReadback;
+  if (!cb || cb.phase !== 'awaiting_repeat') return;
+  const asks = nameGateAskCounts_(session);
+  if (!asks.cb || nameGateExcluded_(session)) return;
+  if (!nameGatePendingOffice_(session, nowMs)) return;
+  const userText = lastTurnByRole_(session, 'user') || '';
+  if (lastUserPhone_(userText) || looksLikeShortCallbackAttempt_(userText)) return;
+  cb.phase = 'awaiting_confirm';
+  cb.attempts = 2;
+}
 function interceptAfterUserTurn_(session, opts) {
   opts = opts || {};
   const nowMs = loopGuardNow_(session, opts.nowMs);
@@ -6000,6 +6284,7 @@ function interceptAfterUserTurn_(session, opts) {
   if (hard) return hard;
   // v38 read-back first, including mid-confirm "no" / repeat-the-number turns,
   // so the 2-attempt cap is not overridden by the loop guard.
+  if (NAME_CB_FIRST_ON_) { try { nameGateRepeatEscape_(session, nowMs); } catch (e) { console.error('D-20261210-09 repeat escape skipped:', e && e.message); } }
   const cbSpoken = maybeScriptedCallbackReply_(session);
   if (cbSpoken) {
     noteLoopGuardProgress_(session, 'callback_readback');
@@ -6009,11 +6294,14 @@ function interceptAfterUserTurn_(session, opts) {
       const norm = normalizeLoopText_(lastTurnByRole_(session, 'user'));
       if (norm) g.lastCallerNorm = norm;
     }
-    return { spoken: cbSpoken, intercepted: 'callback_readback', hungUp: false };
+    if (NAME_CB_FIRST_ON_) { try { nameGateAfterCallback_(session, nowMs); } catch (e) { console.error('D-20261210-09 after read-back skipped:', e && e.message); } }   // off unless LEO_NAME_CALLBACK_FIRST=true
+    return { spoken: NAME_CB_FIRST_ON_ ? session.conversation[session.conversation.length - 1].content : cbSpoken, intercepted: 'callback_readback', hungUp: false };
   }
   // D-20261208-11: a yes to Leo's tour link offer (off unless LEO_TOUR_LINK_EVERY_CALL=true).
   const tourYes = tourLinkYesIntercept_(session);
   if (tourYes) return tourYes;
+  // D-20261210-09: first name and callback number before the office line (off unless LEO_NAME_CALLBACK_FIRST=true).
+  if (NAME_CB_FIRST_ON_) { try { const gate = nameGateIntercept_(session, nowMs); if (gate) return gate; } catch (e) { console.error('D-20261210-09 gate skipped:', e && e.message); } }
   // D-20261127-04: after Leo's goodbye, a wrap-up turn ends the call politely (no name re-ask).
   const afterBye = postGoodbyeIntercept_(session, nowMs);
   if (afterBye) return afterBye;
@@ -7101,6 +7389,7 @@ async function postLeadToDashboard(session) {
   if (ai_summary)      console.log(`Call summary: ${ai_summary.substring(0, 100)}...`);
   if (ai_action_final) console.log(`Call action: ${ai_action_final}`);
   if (TOUR_LINK_EVERY_ON_) { try { summary = tourLinkLeadNote_(session) + summary; } catch (e) { console.error('D-20261208-11 lead note skipped:', e && e.message); } }
+  if (NAME_CB_FIRST_ON_) { try { summary = nameGateLeadNote_(session) + summary; } catch (e) { console.error('D-20261210-09 lead note skipped:', e && e.message); } }
 
   // D-20261208-12: a caller who asked for a person twice, or called back within 15 minutes and asked, is an urgent callback.
   // Off unless LEO_PERSON_ASK_URGENT=true. Text only (lead-api.php has no priority field): Callbacks / Needs you list
