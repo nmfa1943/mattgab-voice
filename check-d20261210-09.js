@@ -150,7 +150,7 @@ test('Closed hours: the office number is not given, so the live message flow run
   const b = play(base, 'nmfa', TC, '+16025550100', [['I want to speak to a manager.']]);
   assert.equal(last(a).spoken, last(b).spoken);
 });
-test('Maintenance, vendor and resident calls are not gated', () => {
+test('Maintenance calls are not gated', () => {
   const m = play(on, 'nmfa', T, '+16025550100', [['My toilet is leaking and I need maintenance.', 'Please call maintenance at six oh two, nine nine seven, two nine two eight, extension three. Goodbye.']]);
   assert.match(last(m).spoken, OFFICE_NUM);
   const mb = play(base, 'nmfa', T, '+16025550100', [['My toilet is leaking and I need maintenance.', 'Please call maintenance at six oh two, nine nine seven, two nine two eight, extension three. Goodbye.']]);
@@ -179,4 +179,29 @@ test('Switch off: every reply is identical to the unmodified server', () => {
   assert.deepEqual(a.out, b.out);
   const c = play(off, 'nmfa', T, 'Restricted', calls), d = play(base, 'nmfa', T, 'Restricted', calls);
   assert.deepEqual(c.out, d.out);
+});
+
+// ---- Residents are included (Jenea, Dec 10 2026: "Yes, ask residents too") ----
+test('Resident asking for management (lead 200060 shape) gets the name and callback questions first', () => {
+  const p = play(on, 'nmfa', T, '+16025550100', [["I live here, I'm a resident."], ['Talk to management.'], ['Rosa'], ['yes']]);
+  assert.equal(p.out[1].spoken, 'Of course. ' + NAME_Q);
+  assert.equal(p.out[2].spoken, 'Thanks, Rosa. ' + CB_Q);
+  assert.match(last(p).spoken, OFFICE_NUM);
+});
+test('Spanish resident close (check-d20261130-03 R3 shape): the name is asked before the goodbye', () => {
+  const s = sess(on, 'nmfa', T, [U('Soy residente y tengo una pregunta sobre mi renta.'), A('Claro.'), U('Eso es todo, gracias.')], { isSpanish: true });
+  const out = quiet(() => on.commitAssistantReply(s, 'Espero conocerle, Ana. Llame o escriba cuando quiera.', { property: s.property, isSpanish: true }));
+  assert.match(out, /nombre/);
+  assert.doesNotMatch(out, /Adiós/);
+});
+test('Resident (lead 200093 shape): "Already live here." is never taken as a name', () => {
+  const p = play(on, 'nmfa', T, '+16025550100', [['Can I speak to someone?'], ['Already live here.']]);
+  assert.doesNotMatch(last(p).spoken, /Already/);
+  assert.equal(on.nameGateName_(p.s), '');
+});
+test('A resident maintenance call (check-d20261130-03 R2 pool shape) is still not gated', () => {
+  const conv = [U('I need to speak to maintenance.'), A('I can help with that. Is there an emergency?'), U("No. There's a problem with the pool."), A("Can I get your first name and what's going on with the pool?"), U('Sam. The pool filter is making a noise.'), A('Thank you, Sam. Is the number you are calling from the best one for a callback?'), U('Yes. Thanks, bye.')];
+  const a = quiet(() => on.commitAssistantReply(sess(on, 'nmfa', T, conv), 'Looking forward to meeting you, Sam. Reach out anytime by call or text.', {}));
+  const b = quiet(() => base.commitAssistantReply(sess(base, 'nmfa', T, conv), 'Looking forward to meeting you, Sam. Reach out anytime by call or text.', {}));
+  assert.equal(a, b);
 });

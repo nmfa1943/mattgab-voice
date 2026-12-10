@@ -6056,7 +6056,7 @@ function nameGateCbDone_(session) {
 }
 // What is still missing and may still be asked: { name, cb, nameAsks, cbAsks, needName, needCb }
 // A role word or a refusal is never a name ("Or manager." was saved as the name on lead 200209).
-const GATE_NOT_NAME_RE_ = /\b(manager|management|leasing|office|operator|representative|rep|person|human|someone|somebody|anyone|agent|supervisor|associate|desk|number|connect|transfer|speak|talk|nobody|nothing|none|no|nope|not|dont|just|give|gerente|oficina|persona|representante|alguien|numero|nadie)\b/;
+const GATE_NOT_NAME_RE_ = /\b(manager|management|leasing|office|operator|representative|rep|person|human|someone|somebody|anyone|agent|supervisor|associate|desk|number|connect|transfer|speak|talk|nobody|nothing|none|no|nope|not|dont|just|give|already|live|living|here|there|resident|tenant|unit|apartment|yes|yeah|yep|ok|okay|sure|hi|hello|hey|thanks|thank|well|um|uh|maybe|sorry|wait|hold|si|hola|gracias|bueno|vivo|aqui|residente|inquilino|gerente|oficina|persona|representante|alguien|numero|nadie)\b/;
 function nameGateName_(session) {
   // The answer right after a name question (from the gate or the live message flow): one to three words, not a role word or a refusal.
   const conv = (session && Array.isArray(session.conversation)) ? session.conversation : [];
@@ -6104,7 +6104,6 @@ function nameGateExcluded_(session) {
   try { if (session.aiFallback) return true; } catch (e) { /* ignore */ }
   try { if (isMaintenanceCall(conv, { recentUserTurns: 3 })) return true; } catch (e) { return true; }
   try { if (nonLeadBusinessCall_(conv)) return true; } catch (e) { return true; }
-  try { if (currentResidentCall_(conv)) return true; } catch (e) { return true; }
   try { if (conv.some(m => m && m.role === 'user' && /\b(maintenance|mantenimiento|work order|repair|repairs|reparacion|reparaciones)\b/i.test(normalizeLoopText_(m.content || '')))) return true; } catch (e) { return true; }
   return false;
 }
