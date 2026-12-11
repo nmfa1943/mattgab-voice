@@ -3180,6 +3180,7 @@ function commitAssistantReply(session, rawText, opts) {
   spoken = personNoFalseMessage_(spoken, session);            // D-20261208-12 (off unless LEO_PERSON_ASK_URGENT=true)
   spoken = enforceOpenNowTruth_(spoken, session, opts);        // D-20261207-01 (off unless LEO_OPEN_NOW_GUARD=true)
   spoken = nameGateCommit_(spoken, session, opts);             // D-20261210-09 (off unless LEO_NAME_CALLBACK_FIRST=true)
+  spoken = capCallbackAsks_(spoken, session, opts);            // D-20261211-01 (off unless LEO_CALLBACK_ASK_CAP=true)
   session.conversation = session.conversation || [];
   session.conversation.push({ role: 'assistant', content: spoken });
   session.replyCommitted = true;
@@ -4915,16 +4916,20 @@ function postGoodbyeIntercept_(session, nowMs) {
   if (!leoSaidGoodbye_(session)) return null;
   if (inActiveCallbackReadback_(session)) return null;
   const userText = lastTurnByRole_(session, 'user');
-  if (!isWrapUpUtterance_(userText)) return null;
+  // D-20261211-01 (off unless LEO_CALLBACK_ASK_CAP=true): Leo has already said goodbye twice and the caller is still talking without a
+  // new request (call 200211 went on for 6 more goodbyes): one kind closing line, then the call ends.
+  const repeatBye = !isWrapUpUtterance_(userText) && CALLBACK_ASK_CAP_ON_ && goodbyeCount_(session) >= 2 && !postGoodbyeRealRequest_(userText, session);
+  if (!isWrapUpUtterance_(userText) && !repeatBye) return null;
   const g = ensureLoopGuardState_(session, nowMs);
   const lines = loopGuardLines_(!!session.isSpanish, session);
-  const spoken = commitLoopGuardReply_(session, lines.bye, {});
+  const spoken = commitLoopGuardReply_(session, repeatBye ? repeatGoodbyeCloseLine_(session) : lines.bye, {});
+  if (repeatBye) console.log('Repeated goodbye closed (D-20261211-01): goodbyes=' + goodbyeCount_(session));
   g.saveRequested = true;
   g.hungUp = true;
   g.lastStep = 'goodbye';
   g.userTurns = userTurnCount_(session);
-  logLoopGuardStep_(session, 'post_goodbye_close');
-  return { spoken: spoken, intercepted: 'post_goodbye_close', hungUp: true, leadSnapshot: null };
+  logLoopGuardStep_(session, repeatBye ? 'post_goodbye_repeat_close' : 'post_goodbye_close');
+  return { spoken: spoken, intercepted: repeatBye ? 'post_goodbye_repeat_close' : 'post_goodbye_close', hungUp: true, leadSnapshot: null };
 }
 // AI reply filter: past the cap, or after goodbye, drop the name-ask sentence.
 // If nothing is left, ask for the message (or say goodbye after goodbye).
@@ -6045,7 +6050,7 @@ function nameGateAskCounts_(session) {
     if (!m || m.role !== 'assistant') return;
     const k = nameGateAskKind_(m.content);
     if (k === 'name') name++;
-    else if (k === 'cb' || assistantAskedCallingFromBest_(m.content)) cb++;
+    else if (k === 'cb' || assistantAskedCallingFromBest_(m.content) || (CALLBACK_ASK_CAP_ON_ && callbackAskInText_(m.content))) cb++;   // D-20261211-01: Leo's own reworded asks count too
   });
   return { name: name, cb: cb };
 }
@@ -6247,6 +6252,101 @@ function nameGateCommit_(spoken, session, opts) {
   } catch (e) { console.error('D-20261210-09 filter skipped:', e && e.message); }
   return spoken;
 }
+// ---------- D-20261211-01 (STAGED, not deployed): callback-number ask cap and repeated-goodbye close ----------
+// Call 200211 (NMF, Dec 10 2026, 5:35 PM AZ, resident with a tow warning): the D-20261210-09 goodbye filter asked once "Before you go,
+// is the number you're calling from the best one for a callback?" (its cap of 2 only covers its own scripted lines). The caller never
+// answered yes or no, so the scripted read-back never closed, and the model, following the message-taking prompt ("Is the number
+// you're calling from the best one for a callback?"), re-asked in its own words 7 times; nothing in code capped the model's asks.
+// After Leo's goodbye, the caller kept talking without a wrap-up phrase, so post_goodbye_close (D-20261127-04) never fired and the model
+// said goodbye 6 more times. With LEO_CALLBACK_ASK_CAP=true:
+//  - commit filter: once Leo has asked for the callback number twice within its last 4 turns (scripted or in the model's own
+//    words), a further callback-number question is dropped from the reply, and none is asked again on that call; the read-back closes unconfirmed and Leo says the team will call back at the
+//    number the caller is calling from (or, with no caller ID, that the message goes to the team);
+//  - after Leo has said goodbye twice, a caller turn with no new request gets one closing line and the call ends.
+// Off unless LEO_CALLBACK_ASK_CAP is exactly true. Works with or without LEO_NAME_CALLBACK_FIRST.
+const CALLBACK_ASK_CAP_ON_ = String(process.env.LEO_CALLBACK_ASK_CAP || '').trim().toLowerCase() === 'true';
+const CALLBACK_ASK_MAX_ = 2;
+const CALLBACK_ASK_RE_ = /\b(number youre calling from|number you are calling from|best (callback|call back) number|callback number|best (number|way|one) (for (her|him|them|viola|the team|the office|us|you) )?to (call|reach|contact)|say (your|the) (best )?(callback |call back |phone )?number|repeat (your|the) (full )?(phone )?number|number (for|to) (call|reach) you|mejor numero|numero (para|donde) (devolverle|llamarle|contactarle)|numero desde el que)\b/;
+// One sentence that asks for or about the callback number.
+function callbackAskSentence_(sentence) {
+  const raw = String(sentence || '');
+  if (!/[?¿]/.test(raw)) return false;
+  const t = flattenCbText_(raw);
+  if (/\b(office|oficina) (number|line|numero)\b/.test(t)) return false;   // the office line, not the caller's number
+  return assistantAskedCallingFromBest_(raw) || CALLBACK_ASK_RE_.test(t);
+}
+function callbackAskInText_(text) {
+  return splitSentences_(String(text || '').replace(/\[cut off by caller\]/g, '')).some(callbackAskSentence_);
+}
+// Callback-number asks in Leo's last `window` turns (all turns when window is not given).
+const CALLBACK_ASK_WINDOW_ = 4;
+function callbackAskCount_(session, window) {
+  let turns = (session && Array.isArray(session.conversation)) ? session.conversation.filter(m => m && m.role === 'assistant') : [];
+  if (window) turns = turns.slice(-window);
+  let n = 0;
+  turns.forEach(m => {
+    if (!m || m.role !== 'assistant') return;
+    let gateCb = false;
+    try { gateCb = NAME_CB_FIRST_ON_ && nameGateAskKind_(m.content) === 'cb'; } catch (e) { gateCb = false; }
+    if (gateCb || callbackAskInText_(m.content)) n++;
+  });
+  return n;
+}
+function callbackCapCloseLine_(session, es) {
+  const viola = (function () { try { return messageForViola_(session); } catch (e) { return false; } })();
+  if (!normalizeUsPhone_(session && session.from)) {
+    return es ? 'Le paso su mensaje ' + (viola ? 'a Viola' : 'al equipo') + '.' : "I'll pass your message to " + (viola ? 'Viola' : 'the team') + '.';
+  }
+  return es ? (viola ? 'Viola le devolverá' : 'El equipo le devolverá') + ' la llamada al número desde el que llama.'
+            : (viola ? 'Viola will' : 'The team will') + " call you back at the number you're calling from.";
+}
+// Commit filter: past the cap, the callback-number question is dropped and never asked again.
+function capCallbackAsks_(spoken, session, opts) {
+  if (!CALLBACK_ASK_CAP_ON_ || !session) return spoken;
+  try {
+    const text = String(spoken || '');
+    if (!text.trim() || inActiveCallbackReadback_(session)) return spoken;
+    if (!callbackAskInText_(text)) return spoken;
+    // Two asks within Leo's last 4 turns is the cap; once Leo has had to stop, it does not ask again on this call.
+    if (!session.callbackAskCapped && callbackAskCount_(session, CALLBACK_ASK_WINDOW_) < CALLBACK_ASK_MAX_) return spoken;
+    session.callbackAskCapped = true;
+    const es = !!((opts && opts.isSpanish) || session.isSpanish);
+    const kept = splitSentences_(text).filter(sn => !callbackAskSentence_(sn)).join(' ').trim();
+    const cb = ensureCallbackReadbackState_(session);
+    if (cb.phase !== 'done') { cb.status = 'unconfirmed'; cb.phase = 'done'; }
+    // Say where the call back goes only once on the call (and always when nothing else is left to say).
+    const CB_SAID_RE = /\b(call you back|reach you|le devolver[aá] la llamada)\b.*\b(this number|number you'?re calling from|n[uú]mero desde el que)\b/i;
+    const saidBefore = (session.conversation || []).some(m => m && m.role === 'assistant' && CB_SAID_RE.test(String(m.content || '')));
+    const needLine = loopGuardWordCount_(kept) < 4 || !(saidBefore || CB_SAID_RE.test(kept));
+    const out = ((kept ? kept + ' ' : '') + (needLine ? callbackCapCloseLine_(session, es) : '')).trim();
+    console.log('Callback ask capped (D-20261211-01): asks=' + callbackAskCount_(session));
+    return out;
+  } catch (e) { console.error('D-20261211-01 cap skipped:', e && e.message); return spoken; }
+}
+function goodbyeCount_(session) {
+  const turns = (session && Array.isArray(session.conversation)) ? session.conversation : [];
+  return turns.filter(m => m && m.role === 'assistant' && LEO_GOODBYE_RE_.test(String(m.content || '').replace(/\[cut off by caller\]/g, ''))).length;
+}
+// A caller turn after the goodbye that is a real new request (the model should answer it, not hang up).
+function postGoodbyeRealRequest_(text, session) {
+  const raw = String(text || '');
+  const norm = normalizeLoopText_(raw);
+  if (!norm) return false;
+  if (/\b(wait|hold on|hang on|one more|another question|actually|question|espere|espera|otra pregunta|una pregunta|una cosa mas)\b/.test(norm)) return true;
+  if (/\b(maintenance|mantenimiento|emergency|emergencia|leak|leaking|fire|flood|locked out|no heat|no water|gas smell)\b/.test(norm)) return true;
+  if (GATE_TOPIC_RE_.test(norm)) return true;
+  let kw = null;
+  try { kw = loopGuardKeywordIntent_(raw, { property: (session && session.property) || null }); } catch (e) { kw = null; }
+  if (kw && kw.intent && kw.intent !== 'goodbye') return true;
+  return splitSentences_(raw).some(sn => /[?¿]/.test(sn) && /\b(what|when|where|why|which|who|how|can you|could you|do you|will you|are you|is there|que|cuando|donde|como|puede|podria)\b/.test(normalizeLoopText_(sn)) && loopGuardWordCount_(sn) >= 3);
+}
+function repeatGoodbyeCloseLine_(session) {
+  const es = !!(session && session.isSpanish);
+  const viola = (function () { try { return messageForViola_(session); } catch (e) { return false; } })();
+  return es ? 'Entiendo. Me aseguro de que ' + (viola ? 'Viola' : 'el equipo') + ' reciba esto. Gracias por llamar. Adiós.'
+            : 'I understand. I\'ll make sure ' + (viola ? 'Viola' : 'the team') + ' gets this. Thank you for calling. Goodbye.';
+}
+
 function nameGateLeadNote_(session) {
   if (!NAME_CB_FIRST_ON_ || !session) return '';
   const asks = nameGateAskCounts_(session);
