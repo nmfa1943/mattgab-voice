@@ -2179,6 +2179,213 @@ function d0102CommitFilters_(spoken, session, opts) {
   return spoken;
 }
 
+// ---------- D-20261210-08 (STAGED, not deployed): budget objection ----------
+// Lead 200203 (WindSong line, Wed Dec 9 2026 9:04 AM AZ): the caller said "That's above my budget of 1400." and Leo answered
+// "Pricing depends on approval from your application ..." and repeated $1,500 and $1,295 instead of saying the $1,295 six-month
+// lease is under the budget. With LEO_BUDGET_FIT=true:
+//  - when a caller says the rent is over their budget (or asks for something at or below it), Leo checks every CURRENT option at
+//    BOTH properties from the live content store (never a hardcoded price) against the stated budget;
+//  - an option fits: Leo says so plainly (property, unit, price, lease length) and offers to text the tour link (a fit at the
+//    other property is offered as a callback, because the tour text carries the link of the line the caller dialed);
+//  - nothing fits: Leo says so, gives the lowest current price on this line, and offers a tour text or a callback anyway;
+//  - no budget number yet: Leo asks for the monthly budget once;
+//  - "Pricing depends on approval from your application ..." is removed from every rent answer (the prompt, the guards and the
+//    fallbacks use a neutral lease terms sentence instead), and a reply that still says it has that sentence dropped.
+// Not for residents, maintenance, vendor or other non-lead calls. Off unless LEO_BUDGET_FIT is exactly true.
+const BUDGET_NAMES_ = { nmfa: 'North Mountain Foothills', windsong: 'Windsong' };
+const BUDGET_TYPE_EN_ = { '1br': 'one bedroom', '2br': 'two bedroom', '3br': 'three bedroom' };
+const BUDGET_TYPE_ES_ = { '1br': 'de una recámara', '2br': 'de dos recámaras', '3br': 'de tres recámaras' };
+const BUDGET_TERM_EN_ = { 3: 'three', 6: 'six', 9: 'nine', 12: 'twelve' };
+const BUDGET_ASK_EN_ = 'What monthly budget are you working with?';
+const BUDGET_ASK_ES_ = '¿Con qué presupuesto mensual cuenta?';
+const BUDGET_TOUR_OFFER_EN_ = 'Would you like me to text you the tour booking link so you can pick a time?';
+const BUDGET_TOUR_OFFER_ES_ = '¿Quiere que le envíe por mensaje de texto el enlace para reservar su recorrido?';
+const BUDGET_APPROVAL_RE_ = /pricing depends on approval|price depends on approval|el precio depende de la aprobaci/i;
+function budgetMoneyEn_(n) {
+  n = Math.round(Number(n));
+  const th = Math.floor(n / 1000), hu = Math.floor((n % 1000) / 100), tail = n % 100;
+  let s = '';
+  if (th) s += numberWordsEn_(th) + ' thousand';
+  if (hu) s += (s ? ', ' : '') + numberWordsEn_(hu) + ' hundred';
+  if (tail) s += (s ? ' ' : '') + numberWordsEn_(tail);
+  return s + ' dollars';
+}
+const BUDGET_TENS_ = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const BUDGET_TEENS_ = { ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20 };
+const BUDGET_ONES_ = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
+const BUDGET_ES_HUND_ = { cien: 100, ciento: 100, doscientos: 200, trescientos: 300, cuatrocientos: 400, quinientos: 500, seiscientos: 600, setecientos: 700, ochocientos: 800, novecientos: 900 };
+// A monthly rent figure the caller said: "$1,400", "1400", "fourteen hundred", "one thousand four hundred", "mil cuatrocientos".
+function budgetAmountIn_(text) {
+  const raw = String(text || '');
+  let m = raw.match(/\$\s?(\d{1,2},\d{3}|\d{3,5})(?!\d)/);
+  if (!m) m = raw.match(/(?:^|[^\d,.])(\d{1,2},\d{3}|\d{3,4})(?![\d,]|[ -]\d|\s*(?:square|sq|feet|months?|bed|bath))/);
+  if (m) { const v = Number(m[1].replace(/,/g, '')); if (v >= 400 && v <= 6000) return v; }
+  const t = normalizeLoopText_(raw);
+  let w = t.match(/\b(ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty) hundred(?: (?:and )?(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?: (one|two|three|four|five|six|seven|eight|nine))?)?\b/);
+  if (w) { const v = BUDGET_TEENS_[w[1]] * 100 + (w[2] ? BUDGET_TENS_[w[2]] + (w[3] ? BUDGET_ONES_[w[3]] : 0) : 0); if (v >= 400 && v <= 6000) return v; }
+  w = t.match(/\b(?:one|a) thousand(?: (one|two|three|four|five|six|seven|eight|nine) hundred)?(?: (?:and )?(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?: (one|two|three|four|five|six|seven|eight|nine))?)?\b/);
+  if (w) { const v = 1000 + (w[1] ? BUDGET_ONES_[w[1]] * 100 : 0) + (w[2] ? BUDGET_TENS_[w[2]] + (w[3] ? BUDGET_ONES_[w[3]] : 0) : 0); if (v >= 400 && v <= 6000) return v; }
+  w = t.match(/\bmil(?: (cien|doscientos|trescientos|cuatrocientos|quinientos|seiscientos|setecientos|ochocientos|novecientos))?\b/);
+  if (w && /\b(presupuesto|dolares|pagar|renta|mes)\b/.test(t)) { const v = 1000 + (w[1] ? BUDGET_ES_HUND_[w[1]] : 0); if (v >= 400 && v <= 6000) return v; }
+  return 0;
+}
+// Cues in a caller turn (normalized: lower case, no accents, no apostrophes).
+const BUDGET_CUE_RE_ = /\b(?:(?:above|over|beyond|outside|exceeds?|past|out of|more than|higher than)\b.{0,24}\b(?:budget|price range|range)|(?:too (?:high|much|expensive|pricey|steep)|cant afford|cannot afford|more than i can (?:afford|pay|do)|out of my (?:price )?range|a little much|a bit much|little too much|bit too much|too rich)|(?:my|our|the) budget|budget (?:is|of|max|maximum|limit|only)|(?:i|we) (?:can|could) only (?:do|afford|pay|spend)|(?:at or below|or below|or less|cheaper|less expensive|lower (?:price|rent|priced)|anything lower|(?:under|below|less than) \d)|presupuesto|muy caro|demasiado (?:caro|alto)|no me alcanza|mas barato|menos caro|fuera de mi (?:presupuesto|alcance))\b/;
+const BUDGET_NOT_RENT_RE_ = /\b(deposit|move in|admin fee|application fee|pet (?:rent|fee|deposit)|deposito|cuota)\b/;
+const BUDGET_RENT_WORD_RE_ = /\b(rent|monthly|per month|a month|budget|price|renta|precio|presupuesto)\b/;
+function budgetCueIn_(text) {
+  const n = normalizeLoopText_(text);
+  if (!n || !BUDGET_CUE_RE_.test(n)) return false;
+  if (BUDGET_NOT_RENT_RE_.test(n) && !BUDGET_RENT_WORD_RE_.test(n)) return false;
+  return true;
+}
+function budgetAskedLast_(conversation) {
+  const turns = (conversation || []).filter(m => m && m.role === 'assistant');
+  const last = turns.length ? String(turns[turns.length - 1].content || '') : '';
+  return last.indexOf(BUDGET_ASK_EN_) !== -1 || last.indexOf(BUDGET_ASK_ES_) !== -1;
+}
+// The caller's stated monthly budget: a figure in a turn that has a budget cue, or the figure that answers Leo's budget question.
+function statedBudget_(conversation) {
+  const conv = conversation || [];
+  for (let i = conv.length - 1; i >= 0; i--) {
+    const m = conv[i];
+    if (!m || m.role !== 'user') continue;
+    const amt = budgetAmountIn_(m.content || '');
+    if (!amt) continue;
+    if (budgetCueIn_(m.content || '')) return amt;
+    const prev = conv.slice(0, i);
+    if (budgetAskedLast_(prev)) return amt;
+  }
+  return 0;
+}
+function budgetRequestedType_(conversation) {
+  const users = (conversation || []).filter(m => m && m.role === 'user').map(m => String(m.content || ''));
+  for (let i = users.length - 1; i >= 0; i--) { const t = unitTypeInText_(users[i]); if (t && t !== 'studio') return t; }
+  return '';
+}
+// Every current quotable lease option at both properties, from the live content store.
+function budgetOptions_(content) {
+  const out = [];
+  if (!content || !content.properties || isUsingFallbackContent(content)) return null;
+  ['nmfa', 'windsong'].forEach(key => {
+    const P = content.properties[key];
+    if (!P || !P.unit_types) return;
+    availableTypesNow_(key, content).forEach(t => {
+      const u = P.unit_types[t];
+      if (!u || t === 'studio') return;
+      if (typeof u.std12_utils_num === 'number' && u.std12_utils_spoken) out.push({ key: key, type: t, months: 12, num: u.std12_utils_num, spoken: u.std12_utils_spoken });
+      const six = sixMonthOption_(u);
+      if (six && typeof u.utils_num === 'number') out.push({ key: key, type: t, months: six.months, num: u.utils_num, spoken: six.spoken });
+    });
+  });
+  return out;
+}
+function budgetFrag_(o, es, forForm) {
+  const prop = BUDGET_NAMES_[o.key];
+  if (forForm) {   // 'for' ("... at P for $X a month") or 'at' ("... at P at $X a month")
+    const w = forForm === 'at' ? { es: ' por ', en: ' at ' } : { es: ' por ', en: ' for ' };
+    if (es) return 'el departamento ' + BUDGET_TYPE_ES_[o.type] + ' en ' + prop + w.es + fmtMoney_(o.num) + ' al mes con contrato de ' + o.months + ' meses';
+    return 'the ' + BUDGET_TYPE_EN_[o.type] + ' at ' + prop + w.en + o.spoken + ' a month on a ' + (BUDGET_TERM_EN_[o.months] || o.months) + '-month lease';
+  }
+  if (es) return 'el departamento ' + BUDGET_TYPE_ES_[o.type] + ' en ' + prop + ' cuesta ' + fmtMoney_(o.num) + ' al mes con contrato de ' + o.months + ' meses';
+  return 'the ' + BUDGET_TYPE_EN_[o.type] + ' at ' + prop + ' is ' + o.spoken + ' a month on a ' + (BUDGET_TERM_EN_[o.months] || o.months) + '-month lease';
+}
+// The exact words for this turn, or null. { line, key, kind: 'ask' | 'fit' | 'fit_other' | 'nofit' | 'repeat', budget }
+function budgetPlan_(conversation, opts) {
+  opts = opts || {};
+  if (!BUDGET_FIT_ON_) return null;
+  const conv = conversation || [];
+  const last = recentUserTurns_(conv, 1).join(' ');
+  if (!last) return null;
+  const es = !!opts.isSpanish;
+  const amtNow = budgetAmountIn_(last);
+  const answeredAsk = budgetAskedLast_(conv.slice(0, -1)) && !!amtNow;
+  if (!budgetCueIn_(last) && !answeredAsk) return null;
+  try { if (classifyNonLeadCall_(conv) || nonLeadBusinessCall_(conv) || isMaintenanceCall(conv, { recentUserTurns: 3 })) return null; } catch (e) { return null; }
+  try { if (currentResidentCall_(conv)) return null; } catch (e) { /* not a resident call */ }
+  const budget = amtNow || statedBudget_(conv);
+  const offer = es ? BUDGET_TOUR_OFFER_ES_ : BUDGET_TOUR_OFFER_EN_;
+  if (!budget) {
+    const k = es ? 'Con gusto reviso nuestras opciones.' : 'I can check that for you.';
+    return { kind: 'ask', key: k, budget: 0, line: k + ' ' + (es ? BUDGET_ASK_ES_ : BUDGET_ASK_EN_) };
+  }
+  let content = opts.content;
+  if (!content && typeof CONTENT_CACHE !== 'undefined') content = CONTENT_CACHE;
+  const options = budgetOptions_(content);
+  if (!options || !options.length) return null;   // no live prices: say nothing about money, the model answers as before
+  const here = (opts.property && opts.property.key) || 'nmfa';
+  const other = here === 'nmfa' ? 'windsong' : 'nmfa';
+  const want = budgetRequestedType_(conv);
+  const spokenB = es ? fmtMoney_(budget) : budgetMoneyEn_(budget);
+  // The previous assistant turn already gave a budget answer for this same budget: do not repeat the figures.
+  const prevA = (conv.filter(m => m && m.role === 'assistant').slice(-1)[0] || {}).content || '';
+  if (/nothing is at or under|ninguna opci[oó]n est[aá] a /i.test(prevA) && budgetCueIn_(last) && !amtNow) {
+    const k = es ? 'Entiendo.' : 'I understand.';
+    return { kind: 'repeat', key: k, budget: budget, line: k + (es ? ' Puedo agendarle un recorrido para que lo vea en persona, o pedir que nuestro equipo le devuelva la llamada. ¿Qué prefiere?' : ' I can set up a tour so you can see it in person, or have our team call you back to talk it through. Which would you prefer?') };
+  }
+  const fitsOf = (key, type) => options.filter(o => o.key === key && (!type || o.type === type) && o.num <= budget).sort((a, b) => a.num - b.num || b.months - a.months);
+  // one best option (the lowest price) per property and unit type
+  const best = (list) => { const seen = {}; const r = []; list.forEach(o => { const k = o.key + o.type; if (!seen[k]) { seen[k] = 1; r.push(o); } }); return r; };
+  let hereFits = best(fitsOf(here, want)), otherFits = best(fitsOf(other, want));
+  let alt = false;
+  if (!hereFits.length && !otherFits.length && want) { hereFits = best(fitsOf(here, '')); otherFits = best(fitsOf(other, '')); alt = true; }   // nothing in the type they asked for
+  const withAll = es ? 'con luz, agua, drenaje y basura incluidos' : 'with electric, water, sewer and trash included';
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+  if (hereFits.length) {
+    const first = hereFits[0];
+    let s;
+    if (es) s = (alt ? 'No tenemos ese tamaño dentro de su presupuesto, pero ' : 'Buenas noticias, ') + budgetFrag_(first, true) + ', ' + withAll + '. Eso encaja con su presupuesto de ' + spokenB + '.';
+    else s = (alt ? 'I do not have that size within your budget, but ' : 'Good news, ') + budgetFrag_(first, false) + ', ' + withAll + '. That fits your budget of ' + spokenB + '.';
+    const extraHere = hereFits[1];
+    if (extraHere) s += ' ' + (es ? cap(budgetFrag_(extraHere, true)) : cap(budgetFrag_(extraHere, false))) + '.';
+    if (otherFits.length && !alt) s += ' ' + (es ? 'También tenemos ' : 'We also have ') + budgetFrag_(otherFits[0], es, 'for') + '.';
+    return { kind: 'fit', key: es ? 'Buenas noticias' : 'Good news', budget: budget, line: s + ' ' + offer };
+  }
+  if (otherFits.length) {
+    const first = otherFits[0];
+    const s = es
+      ? 'En esta línea no tenemos nada dentro de su presupuesto de ' + spokenB + ', pero ' + budgetFrag_(first, true) + ', ' + withAll + '. Puedo pedir que nuestro equipo le devuelva la llamada con los detalles y los horarios de recorrido. ¿Desea que tome un mensaje?'
+      : 'Nothing on this line is within your budget of ' + spokenB + ', but ' + budgetFrag_(first, false) + ', ' + withAll + '. I can have our team call you back with the details and tour times. Would you like me to take a message?';
+    return { kind: 'fit_other', key: es ? 'En esta línea' : 'Nothing on this line', budget: budget, line: s };
+  }
+  const lowHere = options.filter(o => o.key === here && (!want || o.type === want)).sort((a, b) => a.num - b.num)[0] || options.filter(o => o.key === here).sort((a, b) => a.num - b.num)[0];
+  let s;
+  if (es) s = 'Revisé nuestras opciones actuales en las dos propiedades y por ahora ninguna opción está a ' + spokenB + ' al mes o menos.' + (lowHere ? ' La más baja es ' + budgetFrag_(lowHere, true, 'at') + ', ' + withAll + '.' : '') + ' Puedo enviarle el enlace del recorrido por texto para que lo vea, o pedir que nuestro equipo le devuelva la llamada. ¿Qué prefiere?';
+  else s = 'I checked our current options at both properties, and nothing is at or under ' + spokenB + ' a month right now.' + (lowHere ? ' The lowest is ' + budgetFrag_(lowHere, false, 'at') + ', ' + withAll + '.' : '') + ' I can text you the tour link so you can see it, or have our team call you back. Which would you prefer?';
+  return { kind: 'nofit', key: es ? 'ninguna opción está a' : 'nothing is at or under', budget: budget, line: s };
+}
+function budgetFitHint_(conversation, opts) {
+  if (!BUDGET_FIT_ON_) return '';
+  let plan = null;
+  try { plan = budgetPlan_(conversation, opts); } catch (e) { console.error('D-20261210-08 hint skipped:', e && e.message); }
+  if (!plan) return '';
+  return '\n\nTHIS TURN ONLY (D-20261210-08): the caller said the rent is over their budget, or asked for something at or below it. Do NOT say that pricing depends on approval, and do not repeat the same prices again. Say exactly: "' + plan.line + '" Then stop. If the caller also asked something else in the same turn, answer that after these words.';
+}
+// Commit filter: the budget words are always spoken on a budget turn, and the approval sentence never reaches the caller.
+function ensureBudgetAnswer_(spoken, session, opts) {
+  if (!BUDGET_FIT_ON_ || !session) return spoken;
+  let t = String(spoken || '');
+  try {
+    const plan = budgetPlan_(session.conversation, Object.assign({}, opts || {}, { property: (opts && opts.property) || session.property, isSpanish: !!((opts && opts.isSpanish) || session.isSpanish) }));
+    if (plan) {
+      const has = normalizeLoopText_(t).indexOf(normalizeLoopText_(plan.key)) !== -1;
+      if (!has) { console.log('Budget answer enforced (D-20261210-08): ' + plan.kind); t = plan.line; }
+      session.budgetNote = { kind: plan.kind, budget: plan.budget };
+    }
+  } catch (e) { console.error('D-20261210-08 filter skipped:', e && e.message); }
+  if (BUDGET_APPROVAL_RE_.test(t)) {
+    const kept = splitSentences_(t).filter(sn => !BUDGET_APPROVAL_RE_.test(sn)).join(' ').trim();
+    t = kept || (replyIsSpanish_(t, !!(opts && opts.isSpanish)) ? NO_SPECIAL_REPLY_ES : NO_SPECIAL_REPLY_EN);
+  }
+  return t;
+}
+function budgetLeadNote_(session) {
+  if (!BUDGET_FIT_ON_ || !session || !session.budgetNote) return '';
+  const n = session.budgetNote;
+  const what = { ask: 'asked for the monthly budget', fit: 'an option fits the budget, tour link offered', fit_other: 'only the other property fits, callback offered', nofit: 'no current option fits, tour or callback offered', repeat: 'tour or callback offered again' }[n.kind] || n.kind;
+  return 'BUDGET (D-20261210-08)' + (n.budget ? ' $' + Number(n.budget).toLocaleString('en-US') : '') + ': ' + what + '.\n';
+}
+
 function buildTurnSystemHints(conversation, opts) {
   opts = opts || {};
   let suffix = '';
@@ -2187,6 +2394,7 @@ function buildTurnSystemHints(conversation, opts) {
   suffix += nonLeadHint_(conversation, opts);
   suffix += residentCueHint_(conversation, opts);              // D-20261208-13 (off unless LEO_RESIDENT_CUES=true)
   suffix += tourLinkEveryHint_(conversation, opts);           // D-20261208-11 (off unless LEO_TOUR_LINK_EVERY_CALL=true)
+  suffix += budgetFitHint_(conversation, opts);               // D-20261210-08 (off unless LEO_BUDGET_FIT=true)
   suffix += housingReferralHint_(conversation, opts);
   suffix += prospectIntakeHint_(conversation, opts);
   suffix += petFollowupHint_(conversation, opts);
@@ -2420,8 +2628,14 @@ const MOVE_IN_DEFLECT_ES = 'El costo de mudanza depende de su solicitud y de los
 // Pass 6: what the agent says when a caller asks about a special, discount or
 // move-in offer. Same sentence the CONDITIONS rule already uses; it never hints
 // that a reduction exists.
-const NO_SPECIAL_REPLY_EN = 'Pricing depends on approval from your application, and our leasing team will go over the full terms when you tour.';
-const NO_SPECIAL_REPLY_ES = 'El precio depende de la aprobación de su solicitud, y nuestro equipo de arrendamiento le explicará todos los términos cuando venga a la visita.';
+// D-20261210-08 (off unless LEO_BUDGET_FIT=true): the "Pricing depends on approval from your application" sentence is removed from rent answers.
+const BUDGET_FIT_ON_ = String(process.env.LEO_BUDGET_FIT || '').trim().toLowerCase() === 'true';
+const NO_SPECIAL_REPLY_EN = BUDGET_FIT_ON_
+  ? 'Our leasing team will go over all the lease terms with you when you tour.'
+  : 'Pricing depends on approval from your application, and our leasing team will go over the full terms when you tour.';
+const NO_SPECIAL_REPLY_ES = BUDGET_FIT_ON_
+  ? 'Nuestro equipo de arrendamiento le explicará todos los términos del contrato cuando venga a la visita.'
+  : 'El precio depende de la aprobación de su solicitud, y nuestro equipo de arrendamiento le explicará todos los términos cuando venga a la visita.';
 
 // The MOVE-IN COST body of the system prompt. Quotes store figures when the
 // store has them and the content is live; otherwise (fallback mode, or no
@@ -3179,6 +3393,7 @@ function commitAssistantReply(session, rawText, opts) {
   spoken = residentNoPitch_(spoken, session, opts);           // D-20261208-13 (off unless LEO_RESIDENT_CUES=true)
   spoken = personNoFalseMessage_(spoken, session);            // D-20261208-12 (off unless LEO_PERSON_ASK_URGENT=true)
   spoken = enforceOpenNowTruth_(spoken, session, opts);        // D-20261207-01 (off unless LEO_OPEN_NOW_GUARD=true)
+  spoken = ensureBudgetAnswer_(spoken, session, opts);         // D-20261210-08 (off unless LEO_BUDGET_FIT=true)
   spoken = nameGateCommit_(spoken, session, opts);             // D-20261210-09 (off unless LEO_NAME_CALLBACK_FIRST=true)
   spoken = capCallbackAsks_(spoken, session, opts);            // D-20261211-01 (off unless LEO_CALLBACK_ASK_CAP=true)
   session.conversation = session.conversation || [];
@@ -3702,7 +3917,7 @@ ${neverOfferTypeRule}
 ${waitlistRule}
 
 CONDITIONS:
-- If a caller asks "what are the conditions", "is that a special", or "any catch", say: "Pricing depends on approval from your application, and our leasing team will go over the full terms when you tour." Do not invent specific conditions or lease-length requirements.
+- If a caller asks "what are the conditions", "is that a special", or "any catch", say: "${NO_SPECIAL_REPLY_EN}" Do not invent specific conditions or lease-length requirements.
 - A question about the PRICE of a unit, or about the regular or comparison price, or the price together with the deposit, is NOT a conditions question: give the listed price(s) (both 2-bedroom lease options together, and the deposit / move-in figures if asked) and never answer with the approval sentence alone.
 - PRECEDENCE for "is that a special?": if the caller asks whether the six-month price, the twelve-month price or either lease option is a special, a promotion or a deal, answer FIRST with "It is simply one of our two lease options" and THEN add the approval sentence above. This wins over the general conditions line. For any other special / catch / conditions question use the approval sentence alone.
 - Give the monthly price(s) exactly as listed above, with the lease length each time the listing gives one. Never use "limited time" or "for now" with a price.
@@ -7489,6 +7704,7 @@ async function postLeadToDashboard(session) {
   if (ai_action_final) console.log(`Call action: ${ai_action_final}`);
   if (TOUR_LINK_EVERY_ON_) { try { summary = tourLinkLeadNote_(session) + summary; } catch (e) { console.error('D-20261208-11 lead note skipped:', e && e.message); } }
   if (NAME_CB_FIRST_ON_) { try { summary = nameGateLeadNote_(session) + summary; } catch (e) { console.error('D-20261210-09 lead note skipped:', e && e.message); } }
+  if (BUDGET_FIT_ON_) { try { summary = budgetLeadNote_(session) + summary; } catch (e) { console.error('D-20261210-08 lead note skipped:', e && e.message); } }
 
   // D-20261208-12: a caller who asked for a person twice, or called back within 15 minutes and asked, is an urgent callback.
   // Off unless LEO_PERSON_ASK_URGENT=true. Text only (lead-api.php has no priority field): Callbacks / Needs you list
