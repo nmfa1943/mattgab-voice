@@ -16,8 +16,15 @@ All other hours are unchanged: NMF Mon-Fri 9 to 5, 5 to 6 PM by appointment, Sun
 New spoken sentence, English: "Our office is open Monday through Friday, nine A M to five P M, with appointments available from five to six P M. On Saturdays we're open from nine A M to noon, and we're closed on Sundays."
 Spanish: "Nuestra oficina está abierta de lunes a viernes, de nueve de la mañana a cinco de la tarde, con citas disponibles de cinco a seis de la tarde. Los sábados abrimos de nueve de la mañana al mediodía, y los domingos está cerrada."
 
+## NMF Saturdays Dec 26, 2026 and Jan 2, 2027: closed until Viola confirms (review item S1)
+- Leo reads its own hours (not the website's), so it has its own list: `NMF_SATURDAY_CLOSED_DEFAULT_ = ['2026-12-26', '2027-01-02']` in server.js. These two dates are treated like an office holiday for NMF only: closed all day, "It opens Monday at nine A M.", and the lockout rule sends the call to maintenance as after hours. WindSong is not affected.
+- To reopen a date without a deploy: set the Railway variable `LEO_NMF_SATURDAY_CLOSED` to a comma list of the dates that should stay closed (for example `2027-01-02` reopens Dec 26), or `none` to reopen both. Blank or unset uses the default list. A value that is not YYYY-MM-DD is ignored with one warning line.
+- Closed in both modes (also with `LEO_NMF_SATURDAY_HOURS=appt`).
+- Tour times Leo offers come from the website booking calendar, which has the same two dates blocked (website package D-20261214-05: office-holidays.php, MG_NMF_SATURDAY_CLOSED). Keep the two lists the same: website file and this variable.
+- Christmas Day (Fri Dec 25) now says "It opens Monday at nine A M." for NMF, because Saturday Dec 26 is closed. With the list cleared it says "tomorrow" again.
+
 ## Tests
-`npm test` (593 existing + 10 new in check-d20261214-05.js). Nine older check files assert the by-appointment Saturday wording; they now pin `LEO_NMF_SATURDAY_HOURS=appt` at the top, which proves the rollback mode is word for word the previous behavior. The new file tests the default, the `appt` mode, bad values, other windows, Christmas Day and the 12:00 edge.
+`npm test` (593 existing + 14 in check-d20261214-05.js (10 for the hours, 4 for the S1 closed Saturdays)). Nine older check files assert the by-appointment Saturday wording; they now pin `LEO_NMF_SATURDAY_HOURS=appt` at the top, which proves the rollback mode is word for word the previous behavior. The new file tests the default, the `appt` mode, bad values, other windows, Christmas Day and the 12:00 edge.
 
 ## Deploy (after the website step, before the greeting upload)
 1. Merge this PR into main (Railway deploys main). No variable is needed: the default is 9-12.

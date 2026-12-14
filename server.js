@@ -138,7 +138,8 @@ const OFFICE_HOLIDAYS = {
 const HOLIDAY_NAMES_ = {
   thanksgiving: { en: 'Thanksgiving', es: 'el Día de Acción de Gracias' },
   christmas: { en: 'Christmas Day', es: 'el Día de Navidad' },
-  date: { en: 'the holiday', es: 'el día festivo' }
+  date: { en: 'the holiday', es: 'el día festivo' },
+  closure: { en: 'a scheduled closure', es: 'un cierre programado' }
 };
 function parseHolidayEnv_(raw) {
   const out = { shared: [], nmf: [], windsong: [] };
@@ -149,6 +150,20 @@ function parseHolidayEnv_(raw) {
   return out;
 }
 const OFFICE_HOLIDAYS_ENV_ = parseHolidayEnv_(process.env.LEO_OFFICE_HOLIDAYS);
+// D-20261214-05 (S1): NMF Saturdays treated as CLOSED all day until Viola confirms. Same two dates as the website
+// (office-holidays.php MG_NMF_SATURDAY_CLOSED), so calls, chat, texts and the booking page agree. NMF only; WindSong is not affected.
+// To reopen a date: delete it from this list, or set the Railway variable LEO_NMF_SATURDAY_CLOSED (a comma list of YYYY-MM-DD
+// replaces this list; the word none clears it). No redeploy is needed for the variable, only a restart that Railway does on save.
+const NMF_SATURDAY_CLOSED_DEFAULT_ = ['2026-12-26', '2027-01-02'];
+function parseNmfSaturdayClosed_(raw) {
+  if (raw == null || String(raw).trim() === '') return NMF_SATURDAY_CLOSED_DEFAULT_.slice();
+  const items = String(raw).split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  if (items.length === 1 && items[0] === 'none') return [];
+  const ok = items.filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x));
+  if (ok.length !== items.length) console.error('LEO_NMF_SATURDAY_CLOSED has a value that is not YYYY-MM-DD; ignoring those: ' + items.filter(x => ok.indexOf(x) === -1).join(' '));
+  return ok;
+}
+const NMF_SATURDAY_CLOSED_ = parseNmfSaturdayClosed_(process.env.LEO_NMF_SATURDAY_CLOSED);
 function thanksgivingDay_(year) {
   const w = new Date(Date.UTC(year, 10, 1)).getUTCDay();
   return 1 + ((4 - w + 7) % 7) + 21;
@@ -159,6 +174,7 @@ function officeHolidayOn_(propKey, y, m, d) {
   if (rules.indexOf('thanksgiving') !== -1 && m === 11 && d === thanksgivingDay_(y)) return Object.assign({ key: 'thanksgiving' }, HOLIDAY_NAMES_.thanksgiving);
   if (rules.indexOf('christmas') !== -1 && m === 12 && d === 25) return Object.assign({ key: 'christmas' }, HOLIDAY_NAMES_.christmas);
   const ymd = y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  if (propKey === 'nmf' && NMF_SATURDAY_CLOSED_.indexOf(ymd) !== -1) return Object.assign({ key: 'closure' }, HOLIDAY_NAMES_.closure);   // D-20261214-05 (S1)
   const lists = [OFFICE_HOLIDAYS.shared, OFFICE_HOLIDAYS[propKey], OFFICE_HOLIDAYS_ENV_.shared, OFFICE_HOLIDAYS_ENV_[propKey]];
   if (lists.some(l => Array.isArray(l) && l.indexOf(ymd) !== -1)) return Object.assign({ key: 'date' }, HOLIDAY_NAMES_.date);
   return null;
