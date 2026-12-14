@@ -206,19 +206,34 @@ test('S1 neighbouring days are unaffected: Christmas stays Christmas, Mon Dec 28
   assert.match(a.officeStatusNow_('nmf', phx(2027, 1, 1, 18, 0)).en, /It opens Monday/);
   assert.match(a.officeStatusNow_('nmf', phx(2026, 12, 18, 18, 0)).en, /It opens tomorrow at nine A M\./);
 });
-test('S1 LEO_NMF_SATURDAY_CLOSED: none clears the list, a list replaces it, bad values are ignored with a warning', () => {
+test('S1 LEO_NMF_SATURDAY_CLOSED: none clears the list, a valid list replaces it, unset and blank use the default', () => {
   const none = load(undefined, 'none');
   assert.deepEqual(none.NMF_SATURDAY_CLOSED_, []);
   assert.equal(none.officeStatusNow_('nmf', phx(2026, 12, 26, 10, 0)).state, 'open');
+  assert.deepEqual(load(undefined, '  NONE ').NMF_SATURDAY_CLOSED_, []);
   const one = load(undefined, '2027-01-02');
   assert.deepEqual(one.NMF_SATURDAY_CLOSED_, ['2027-01-02']);
   assert.equal(one.officeStatusNow_('nmf', phx(2026, 12, 26, 10, 0)).state, 'open');
   assert.equal(one.officeStatusNow_('nmf', phx(2027, 1, 2, 10, 0)).state, 'holiday');
-  const bad = load(undefined, '2026-12-26, tomorrow');
-  assert.deepEqual(bad.NMF_SATURDAY_CLOSED_, ['2026-12-26']);
-  assert.ok(bad.warns.some(w => /LEO_NMF_SATURDAY_CLOSED/.test(w)));
-  const blank = load(undefined, '');
-  assert.deepEqual(blank.NMF_SATURDAY_CLOSED_, ['2026-12-26', '2027-01-02']);
+  assert.deepEqual(load(undefined, ' 2026-12-26 , 2027-01-09 ').NMF_SATURDAY_CLOSED_, ['2026-12-26', '2027-01-09']);
+  assert.deepEqual(load(undefined, '').NMF_SATURDAY_CLOSED_, ['2026-12-26', '2027-01-02']);
+  assert.deepEqual(load(undefined, '   ').NMF_SATURDAY_CLOSED_, ['2026-12-26', '2027-01-02']);
+  assert.deepEqual(load(undefined, undefined).NMF_SATURDAY_CLOSED_, ['2026-12-26', '2027-01-02']);
+  assert.equal(load(undefined, '2027-01-02').warns.length, 0);
+});
+test('R3 LEO_NMF_SATURDAY_CLOSED fails closed: every malformed value keeps BOTH default dates closed, with a warning', () => {
+  const DEF = ['2026-12-26', '2027-01-02'];
+  const cases = ['2026-12-26 2027-01-02', '2026-12-26;2027-01-02', 'banana', 'null', 'false', '0', 'undefined', 'true', 'tomorrow',
+    '2026-12-26,banana', '2026-12-26, tomorrow', 'none,2026-12-26', '2026-12-26,none', 'none,none', '2026-12-26,', ',2026-12-26', '2026-12-26,,2027-01-02',
+    '2026-02-30', '2026-13-01', '2026-00-10', '2026-12-32', '2026-12-2', '26-12-26', '12/26/2026', '2026/12/26', '2026-12-26T10:00', 'nonee', 'none none'];
+  for (const v of cases) {
+    const a = load(undefined, v);
+    assert.deepEqual(a.NMF_SATURDAY_CLOSED_, DEF, 'value ' + JSON.stringify(v) + ' must keep the default list');
+    assert.ok(a.warns.some(w => /LEO_NMF_SATURDAY_CLOSED/.test(w)), 'value ' + JSON.stringify(v) + ' must warn');
+    assert.equal(a.officeStatusNow_('nmf', phx(2026, 12, 26, 10, 0)).state, 'holiday', 'Dec 26 stays closed for ' + JSON.stringify(v));
+    assert.equal(a.officeStatusNow_('nmf', phx(2027, 1, 2, 10, 0)).state, 'holiday', 'Jan 2 stays closed for ' + JSON.stringify(v));
+    assert.equal(a.officeStatusNow_('nmf', phx(2026, 12, 19, 10, 0)).state, 'open', 'Dec 19 stays open for ' + JSON.stringify(v));
+  }
 });
 test('S1 appt rollback mode: closure dates still apply (a closed day is closed in either mode)', () => {
   const a = load('appt');

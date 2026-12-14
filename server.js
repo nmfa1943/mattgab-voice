@@ -152,16 +152,30 @@ function parseHolidayEnv_(raw) {
 const OFFICE_HOLIDAYS_ENV_ = parseHolidayEnv_(process.env.LEO_OFFICE_HOLIDAYS);
 // D-20261214-05 (S1): NMF Saturdays treated as CLOSED all day until Viola confirms. Same two dates as the website
 // (office-holidays.php MG_NMF_SATURDAY_CLOSED), so calls, chat, texts and the booking page agree. NMF only; WindSong is not affected.
-// To reopen a date: delete it from this list, or set the Railway variable LEO_NMF_SATURDAY_CLOSED (a comma list of YYYY-MM-DD
-// replaces this list; the word none clears it). No redeploy is needed for the variable, only a restart that Railway does on save.
+// To reopen a date: delete it from this list, or set the Railway variable LEO_NMF_SATURDAY_CLOSED (a comma list of real YYYY-MM-DD dates
+// replaces this list; the word none clears it; any malformed value keeps this full default list). No redeploy is needed for the variable, only a restart that Railway does on save.
 const NMF_SATURDAY_CLOSED_DEFAULT_ = ['2026-12-26', '2027-01-02'];
+// R3 (round-2 review): FAIL CLOSED. The result is the default closed list unless the value is exactly the word none (any case, spaces
+// around it ignored) or a comma list in which EVERY item is a real calendar date YYYY-MM-DD. Anything else (space or semicolon
+// separators, banana, null, false, 0, an impossible date such as 2026-02-30, an empty item as in a trailing comma, none mixed with
+// dates) is a typo, not a decision to reopen: log one warning and keep the full default list so no closed Saturday opens by accident.
+function isRealYmd_(x) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(x);
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+}
 function parseNmfSaturdayClosed_(raw) {
   if (raw == null || String(raw).trim() === '') return NMF_SATURDAY_CLOSED_DEFAULT_.slice();
-  const items = String(raw).split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
-  if (items.length === 1 && items[0] === 'none') return [];
-  const ok = items.filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x));
-  if (ok.length !== items.length) console.error('LEO_NMF_SATURDAY_CLOSED has a value that is not YYYY-MM-DD; ignoring those: ' + items.filter(x => ok.indexOf(x) === -1).join(' '));
-  return ok;
+  const text = String(raw).trim().toLowerCase();
+  if (text === 'none') return [];
+  const items = text.split(',').map(x => x.trim());
+  const bad = items.filter(x => !isRealYmd_(x));
+  if (bad.length) {
+    console.error('LEO_NMF_SATURDAY_CLOSED is not valid (' + JSON.stringify(String(raw)) + '); every item must be a real date YYYY-MM-DD separated by commas, or the word none. Using the default closed list: ' + NMF_SATURDAY_CLOSED_DEFAULT_.join(','));
+    return NMF_SATURDAY_CLOSED_DEFAULT_.slice();
+  }
+  return items.filter((x, k) => items.indexOf(x) === k);
 }
 const NMF_SATURDAY_CLOSED_ = parseNmfSaturdayClosed_(process.env.LEO_NMF_SATURDAY_CLOSED);
 function thanksgivingDay_(year) {
