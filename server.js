@@ -1089,9 +1089,13 @@ function residentAnswerToLeo_(conversation) {
     let j = i + 1;
     while (j < conv.length && conv[j] && conv[j].role !== 'user') j++;
     if (j >= conv.length) continue;
-    const u = normalizeForMatch_(conv[j].content || '').replace(/[’']/g, '').trim();
+    const uRaw = normalizeForMatch_(conv[j].content || '').replace(/[’']/g, '');
+    const u = stripImmigrationStatus_(uRaw).trim();   // D-20261214-01 (no-op unless switch on)
     if (/\b(tour|touring|looking for|interested in|rent an?|renting|apply|applying|available|availability|no\b|nope|not a resident|recorrido|busco|no soy)/.test(u)) continue;
-    if (/^(yes|yeah|yep|yup|yes i am|i am|im a resident|i do|correct|thats right|right|uh huh|mhm|si|claro|asi es|sí)\b|\b(current )?resident\b|\b(i|we) live (here|there|at|in)\b|\bthat (i|we) live\b|\bsoy residente\b|\bvivo (aqui|ahi)\b/.test(u)) return true;
+    if (/^(yes|yeah|yep|yup|yes i am|i am|im a resident|i do|correct|thats right|right|uh huh|mhm|si|claro|asi es|sí)\b|\b(current )?resident\b|\b(i|we) live (here|there|at|in)\b|\bthat (i|we) live\b|\bsoy residente\b|\bvivo (aqui|ahi)\b/.test(u)) {
+      if (immigrationWordsIn_(uRaw) && !TENANCY_SIGNAL_RE_.test(u)) continue;   // D-20261214-01: immigration words were removed, so a bare "I am" / "yes" is not a yes to "are you a current resident" without a real tenancy signal
+      return true;
+    }
   }
   return false;
 }
@@ -1281,12 +1285,149 @@ function residentPriorityCue_(conversation) {
 }
 // ---------- end D-20261208-13 ----------
 
+// ============================================================
+// D-20261214-01 (STAGED, not deployed): immigration status is not tenancy, and a promised call back is always a callback.
+// A prospect who described their immigration status ("permanent resident", "resident permanent") was read by currentResidentCall_ as
+// "I'm a resident", so the call was saved as "NON-LEAD (current resident). For Viola" and the texting system treated the number as a
+// resident's. Leo also told the caller "She'll call you back", but the action did not start with "CALLBACK REQUESTED", so no callback
+// showed on the dashboard Callbacks / Call back now lists.
+// With the Railway variable LEO_IMMIGRATION_NOT_RESIDENT exactly true:
+//  1. Immigration-status phrases (permanent resident, resident permanent, legal resident, green card, residency, resident of the
+//     US / Arizona / Phoenix, residente permanente, residencia, tarjeta verde, mica, ...) are removed from the caller's words before
+//     the resident checks run, so they never make a caller a current resident. Real tenancy signals still do: I live here, my unit
+//     number, I'm a current resident, rent payment, a work order, a yes to "are you a current resident" ... A one-turn hint tells
+//     the model the caller is a prospect and not to ask about immigration status, and the end-of-call summary prompt says the same.
+//  2. When Leo itself promised a call back ("Viola will call you back", "they'll call you back", "le devolverá la llamada",
+//     "le llamarán"), the lead action gets the same "CALLBACK REQUESTED:" flag the existing person-ask flow writes. On a non-lead
+//     call for Viola the flag goes first ("CALLBACK REQUESTED: NON-LEAD FOR VIOLA (...)"), status unchanged, so the dashboard
+//     lists it (tenant rows still go to Viola's tenant list). Offers ("so the team can call you back", "para que le devuelvan la
+//     llamada") and questions are not promises. Vendor, sales, test and spam calls keep their status and get no callback flag.
+// Off (unset or anything but true) = exactly the code before D-20261214-01.
+// ============================================================
+const IMMIG_NOT_RESIDENT_ON_ = String(process.env.LEO_IMMIGRATION_NOT_RESIDENT || '').trim().toLowerCase() === 'true';
+const IMMIGRATION_STATUS_SRC_ = [
+  // English (text is lower case, accents and apostrophes removed)
+  '\\b(lawful |legal |a )?permanent (us |u s |american |legal )?residen(t|ts|ce|cy)\\b( card| status)?',
+  '\\bresiden(t|ts) (permanent|permanente|permanently|legal|legally)\\b',
+  '\\b(legal|lawful|legally|us|u s|usa|american|united states|arizona|az|phoenix|state|county|conditional) residen(t|ts|cy)\\b( card| status)?',
+  '\\bresiden(t|ts) (here )?(of|in) (the )?(us|u s|usa|united states|america|this country|the country|arizona|az|phoenix|maricopa( county)?|the state|this state)\\b',
+  '\\bresident here in (the )?(us|u s|usa|united states|america|this country|the country|arizona|phoenix)\\b',
+  // "residency" alone is immigration status, but not in proof-of-address phrases (proof of residency letter, residency requirement)
+  '\\bresident alien\\b|\\bgreen ?card( holder| status)?\\b|(?<!proof of |verification of |proof of your |proof of my )\\bresidency\\b(?! letters?| requirements?| verification| proof| documents?| docs)( card| status| papers| permit)?',
+  // Spanish
+  '\\b(soy |es |somos |son )?(un |una )?residentes? (permanentes?|legal|legales|legalmente)\\b',
+  '\\bresidentes? (de aqui |de aca )?(de|en) (los )?(estados unidos|eeuu|ee uu|usa|arizona|phoenix|este pais|el pais)\\b',
+  // not comprobante / constancia / carta / prueba / certificado de residencia (proof of address)
+  '\\b(la |mi |su |tengo |tiene |con )?(?<!(?:comprobantes?|constancias?|cartas?|pruebas?|certificados?|verificacion|comprobacion|requisitos?|requerimientos?|documentos?) de (?:la |su |mi )?)(residencia|residencias)( permanente| legal| americana)?\\b',
+  '\\btarjeta (de residencia|de residente|verde)\\b|\\b(?:mi|tengo) mica\\b'   // "mica" only as "mi mica" / "tengo mica" (Mica can be a first name)
+].join('|');
+// Caller text with immigration-status phrases blanked (switch on), else unchanged.
+function stripImmigrationStatus_(t) {
+  if (!IMMIG_NOT_RESIDENT_ON_) return t;
+  return String(t || '').replace(new RegExp(IMMIGRATION_STATUS_SRC_, 'g'), ' ').replace(/[ \t]{2,}/g, ' ');
+}
+const IMMIGRATION_STATUS_RE_ = new RegExp(IMMIGRATION_STATUS_SRC_);
+function immigrationWordsIn_(t) {
+  return IMMIG_NOT_RESIDENT_ON_ && IMMIGRATION_STATUS_RE_.test(String(t || ''));
+}
+// A real tenancy signal: a unit number, "I live here", rent in a resident form (pay / paid / paying (my) rent, rent is due / late / overdue, rent portal; NOT "what is the rent?" or "how much would my rent be?"), a work order, "soy inquilina". A bare "I am" or "yes" next to immigration words is not one.
+const TENANCY_SIGNAL_RE_ = /\b(unit|apartment|apt|apartamento|departamento|unidad)\s*(number|numero|no\.?|#)?\s*(is |es )?#?\s*[a-z]?\s?-?\d{1,4}\b(?!\s*(bed|br\b|bath|dormitor|recamar|habitac))|\b(i|we) (currently |already )?live (here|there|at north mountain|at windsong|at your)\b|\bvivo (aqui|ahi)\b|\b(pay|paying|paid) (my |our )?rent\b|\b(pagar|pago de) (mi )?(la )?renta\b|\brent (is|was) (due|late|overdue)\b|\brenta (esta )?(vencida|atrasada)\b|\brent portal\b|\bwork ?orders?\b|\binquilin[oa]\b|\btenant\b/;
+// The caller's latest turn only: the one-turn hint fires on the turn the caller says it, not on every later turn.
+function lastCallerTurn_(conversation) {
+  const c = conversation || [];
+  for (let i = c.length - 1; i >= 0; i--) { if (c[i] && c[i].role === 'user') return String(c[i].content || ''); }
+  return '';
+}
+function immigrationStatusMentioned_(conversation) {
+  if (!IMMIG_NOT_RESIDENT_ON_) return false;
+  try {
+    return IMMIGRATION_STATUS_RE_.test(normalizeForMatch_(lastCallerTurn_(conversation)).replace(/[’']/g, ''));
+  } catch (e) { return false; }
+}
+// One-turn hint: the caller's LATEST turn described immigration status (it does not repeat on later turns), and they are not a resident by any real tenancy signal.
+function immigrationNotResidentHint_(conversation, opts) {
+  if (!IMMIG_NOT_RESIDENT_ON_) return '';
+  try {
+    if (!immigrationStatusMentioned_(conversation)) return '';
+    if (classifyNonLeadCall_(conversation) || isMaintenanceCall(conversation, { recentUserTurns: 3 })) return '';
+    return '\n\nTHIS TURN ONLY (D-20261214-01): the caller described their immigration status (for example "permanent resident", "green card", "residente permanente"). That is NOT living here: treat them as a prospect looking for a home. Do not ask whether they are a current resident because of it, and never ask about or comment on immigration status. Everyone is welcome to apply. Continue with what they asked for (prices, availability, a tour, or a message for the team).';
+  } catch (e) { return ''; }
+}
+function immigrationSummaryLine_() {
+  if (!IMMIG_NOT_RESIDENT_ON_) return '';
+  return '\n\nIMMIGRATION STATUS (D-20261214-01): words like "permanent resident", "resident permanent", "legal resident", "green card", "residente permanente" or "residencia" describe immigration status, NOT living at the property. Never use RESIDENT for them; use PROSPECT or MESSAGE unless the caller also says they live here, gives their unit, or asks about their rent, lease or a repair. Never mention immigration status in the summary. For a caller looking for a home, write "message for the leasing team", never "message for Viola".';
+}
+// Did Leo itself promise a call back on this call? Promises only (future tense), not offers or questions.
+const CALLBACK_PROMISE_EN_RE_ = /(\bwill|ll|\bis going to|\bare going to|\bgonna|\bshall)\s+(be (calling|reaching out to) you|give you a call( back)?|call you( back)?|get back to you|return your call|reach out to you|contact you)\b|\b(you will|youll) (get|receive) a (call ?back|call|return call)\b|\b(i will|ill|we will|well) (have|ask) (viola|angel|jose|brian|the team|the office|someone|somebody|a manager|the manager|maintenance|leasing|her|him|them)( and the team)? (to )?(call|contact|reach out to|get back to) you\b/;
+const CALLBACK_PROMISE_ES_RE_ = /\b(le|te|lo|la|les) (devolvera|devolveran|devolveremos|regresara|regresaran|regresaremos|va a devolver|van a devolver|vamos a devolver|va a regresar|van a regresar)( la| su)? llamada\b|\b(le|te|lo|la|les) (llamara|llamaran|llamaremos|va a llamar|van a llamar|vamos a llamar|contactara|contactaran|contactaremos|va a contactar|van a contactar)\b|\bse (comunicara|comunicaran|comunicaremos|pondra|pondran|pondremos) (en contacto )?con usted\b|\b(recibira|recibiras) una llamada\b/;
+// Offers, not promises. "si" at the start is an offer ("si usted deja un mensaje") only when no comma follows it: "Sí, le llamarán" is a yes plus a promise.
+// when / once / cuando are NOT offers at the start of a sentence: "When Viola gets in, she'll call you back" is a promise (see the time-clause rule below).
+const CALLBACK_OFFER_RE_ = /^(if|si\b(?!,)|after you)\b|\b(i can|i could|can i|could i|we can|puedo|podria|podemos) (take|tomar|tomarle|dejar)\b|\bif you (would like|want|prefer|leave)\b|\bsi (usted )?(gusta|desea|quiere|prefiere|deja)\b/;
+const CALLBACK_QUESTION_START_RE_ = /^(would|do|does|should|shall i|can|could|may|is|are|want|quiere|desea|le gustaria|puedo|prefiere)\b/;
+// A negation cancels a promise only when it is about the callback itself, and only in the part of the sentence that holds the promise
+// (a sentence is split at but / however / pero / so): "No one will call you back unless...", "Viola won't be able to call you back today", "Nadie le va a llamar hoy".
+// "I'm not able to transfer you, but Viola will call you back" and "Nobody will be in until Monday, but Viola will call you back" are still promises.
+const CALLBACK_NEGATION_RE_ = /\b(no one|nobody|noone) (will|is going to|would)\b|\b(wont|will not) (be (able to |calling |contacting |reaching out)?)?(call|calling|contact|contacting|get back|return|reach)\b|\b(nadie|nunca|jamas)\b|\bno (le |les |te |lo |la )?(va|van|vamos|llamara|llamaran|llamaremos|contactara|contactaran|contactaremos|devolvera|devolveran|devolveremos|regresara|regresaran|regresaremos)\b|\bno se (comunicara|comunicaran|comunicaremos|pondra|pondran|pondremos)\b/;
+const CALLBACK_CLAUSE_SPLIT_RE_ = /\s*,?\s*\b(?:but|however|pero|so)\b\s*/;
+// Conditions: if / unless anywhere, Spanish "si" in the middle of a sentence, and a when / once / after / until clause (cuando / en cuanto / una vez que / despues de que in Spanish)
+// whose SUBJECT is the caller or a unit: "after you apply", "once your application is reviewed", "once a unit opens", "when an apartment becomes available", "cuando usted aplique", "cuando haya una unidad".
+// Only the start of the clause is judged: a "you" later in the clause does not make it a condition ("when the office opens at the number you're calling from", "when she gets your message").
+// A clause about Leo's own team or office only says when, so the promise still counts: "When she gets in she'll call you back", "She'll call you back when the office opens". The clause runs from the keyword
+// to the comma, the end of the sentence, or (for a clause that comes first) the start of the promise.
+const CALLBACK_IF_RE_ = /\b(if|unless)\b|\ssi [a-z]/;
+const CALLBACK_TIME_CLAUSE_RE_ = /\b(when|whenever|once|after|as soon as|until|cuando|en cuanto|una vez que|despues de que)\b/g;
+const CALLBACK_CONDITION_SUBJECT_EN_RE_ = /^(?:when|whenever|once|after|as soon as|until)\s+(?:(?:you|your|youre|youve|youll)\b|(?:(?:an?|the|any|your|that|this)\s+)?(?:\w+\s+){0,2}?(?:units?|apartments?|vacanc(?:y|ies)|availability)\b|(?:the |your )?(?:applications?|applicant)\b|(?:approved|approval)\b)/;
+const CALLBACK_CONDITION_SUBJECT_ES_RE_ = /^(?:cuando|en cuanto|una vez que|despues de que)\s+(?:usted|ud|ustedes\b|(?:haya|hay|se (?:abra|desocupe|libere|publique)|tenga(?:mos)?)\s+(?:(?:una?|el|la|alguna)\s+)?(?:unidad|unidades|apartamentos?|departamentos?|vacante)|(?:una |la |su )?(?:unidad|apartamento|departamento|solicitud|aplicacion)\b|aplique|solicite|envie|llene|complete)/;
+function callbackConditional_(t) {
+  if (CALLBACK_IF_RE_.test(t)) return true;
+  const pm = CALLBACK_PROMISE_EN_RE_.exec(t) || CALLBACK_PROMISE_ES_RE_.exec(t);
+  const pIdx = pm ? pm.index : -1;
+  let m; CALLBACK_TIME_CLAUSE_RE_.lastIndex = 0;
+  while ((m = CALLBACK_TIME_CLAUSE_RE_.exec(t)) !== null) {
+    let end = t.slice(m.index).search(/[,.;]/); end = end < 0 ? t.length : m.index + end;
+    if (pIdx > m.index && pIdx < end) end = pIdx;   // a clause that comes first stops where the promise starts
+    const clause = t.slice(m.index, end);
+    if (CALLBACK_CONDITION_SUBJECT_EN_RE_.test(clause) || CALLBACK_CONDITION_SUBJECT_ES_RE_.test(clause)) return true;
+  }
+  return false;
+}
+function leoPromisedCallback_(conversation) {
+  if (!IMMIG_NOT_RESIDENT_ON_) return false;
+  try {
+    for (const m of (conversation || [])) {
+      if (!m || m.role !== 'assistant') continue;   // caller lines never count
+      for (const sn of splitSentences_(String(m.content || ''))) {
+        const t = normalizeForMatch_(sn).replace(/[’']/g, '').replace(/[¿¡]/g, '').trim();
+        if (/\?\s*$/.test(t) && CALLBACK_QUESTION_START_RE_.test(t)) continue;
+        if (CALLBACK_OFFER_RE_.test(t)) continue;   // "I can take a message and ..." is an offer
+        if (callbackConditional_(t)) continue;      // a condition on the caller or a unit
+        for (const part of t.split(CALLBACK_CLAUSE_SPLIT_RE_)) {
+          if (!(CALLBACK_PROMISE_EN_RE_.test(part) || CALLBACK_PROMISE_ES_RE_.test(part))) continue;
+          if (CALLBACK_NEGATION_RE_.test(part)) continue;   // negation only in the part that holds the promise
+          return true;
+        }
+      }
+    }
+  } catch (e) { return false; }
+  return false;
+}
+// The dashboard's own lead-class rule (lead-class.php mg_lc_d14_frozen) reads "message for Viola", "asking for Viola" or "speak to
+// Viola/Jose" in Leo's summary or action as a RESIDENT. On a real call the summary model wrote "asked to leave message for Viola", so even
+// a correct lead post would still be filed as a tenant and skip the texts. On a sales lead (status new or waitlist, not a non-lead,
+// not maintenance) those words become "the leasing team". Residents, maintenance and other non-leads keep the staff name.
+const PROSPECT_STAFF_WORDS_RE_ = /\b(message for|ask(?:ing|ed)? for|speak(?:ing)? (?:to|with)|talk(?:ing)? (?:to|with)) (?:viola(?:\s+carmona)?|yaneli(?:a)?(?:\s+hernandez)?|jos[eé](?:\s+d[ií]az)?)\b/gi;
+function prospectStaffWords_(text, isLead) {
+  if (!IMMIG_NOT_RESIDENT_ON_ || !isLead || !text) return text;
+  return String(text).replace(PROSPECT_STAFF_WORDS_RE_, (m, verb) => verb + ' the leasing team');
+}
+// ---------- end D-20261214-01 ----------
+
 // D-20261202-01 C switch. Off unless the Railway variable is exactly true. Needs LEO_RESIDENT_CLOSE (on by default) like the other resident checks.
 const RESIDENT_ALREADY_ON_ = String(process.env.LEO_RESIDENT_ALREADY || '').trim().toLowerCase() === 'true';
 function currentResidentCall_(conversation) {
   const raw = callerTurnsText_(conversation);
   if (!raw.trim()) return false;
-  const t = normalizeForMatch_(raw).replace(/[’']/g, '');
+  const t = stripImmigrationStatus_(normalizeForMatch_(raw).replace(/[’']/g, ''));   // D-20261214-01 (no-op unless LEO_IMMIGRATION_NOT_RESIDENT=true)
   const en = /\b(i|we) (already |currently |do |actually )?live (there|here|at north mountain|at windsong|at your (property|place|complex|apartments))\b(?! in\b| near\b| by\b| close\b| around\b)|\b(im|i am|we are|were) (a |an )?(current |existing )?(resident|residents|tenant|tenants)( here| there| at| of| with)?\b|\b(current|existing) (resident|tenant)\b|\btransfer(ring)?( over)? (to|into) (a |another |the |a different |a bigger |a larger |a smaller )?(unit|apartment|one bedroom|two bedroom|three bedroom|(1|2|3) bedroom)\b|\bunit transfer\b/;
   const es = /\b(ya |actualmente )?vivo (ahi|alli|aqui|en north mountain|en windsong|en (su|sus) (propiedad|apartamentos|departamentos))\b(?! en\b| cerca\b| por\b)|\bsoy (residente|inquilin[oa])\b|\b(residente|inquilin[oa]) (actual|de aqui|de ahi)\b|\b(transferirme|cambiarme|mudarme) (a|de) (otro|otra|un|una) (apartamento|departamento|unidad)\b/;
   // D-20261130-03 (lead 200156): "the apartment that I live at", "my unit number",
@@ -2393,6 +2534,7 @@ function buildTurnSystemHints(conversation, opts) {
   suffix += officeTurnHints_(conversation, opts);
   suffix += nonLeadHint_(conversation, opts);
   suffix += residentCueHint_(conversation, opts);              // D-20261208-13 (off unless LEO_RESIDENT_CUES=true)
+  suffix += immigrationNotResidentHint_(conversation, opts);   // D-20261214-01 (off unless LEO_IMMIGRATION_NOT_RESIDENT=true)
   suffix += tourLinkEveryHint_(conversation, opts);           // D-20261208-11 (off unless LEO_TOUR_LINK_EVERY_CALL=true)
   suffix += budgetFitHint_(conversation, opts);               // D-20261210-08 (off unless LEO_BUDGET_FIT=true)
   suffix += housingReferralHint_(conversation, opts);
@@ -7395,7 +7537,7 @@ If the caller asked for a person, asked for a manager or a named staff member, o
 
 CALLER ID: ${session.from && String(session.from).trim() && !/^unknown$/i.test(String(session.from).trim()) ? ('The lead row already has this caller\'s phone number from caller ID (' + session.from + '). NEVER write that no callback number was captured, that a callback number is missing, or that you do not have a number to call back. You may say the caller confirmed this number, or that they gave a different callback number if they did.') : 'No caller ID is on the row. Only then may you say that no callback number was captured.'}
 
-If this call is a maintenance or work-order call (including a broken refrigerator), start the action with "MAINTENANCE:" (or "MAINTENANCE EMERGENCY:" only for a true emergency). Record the name, unit if given, the issue, and that the callback number is the caller ID unless they gave a different one.
+If this call is a maintenance or work-order call (including a broken refrigerator), start the action with "MAINTENANCE:" (or "MAINTENANCE EMERGENCY:" only for a true emergency). Record the name, unit if given, the issue, and that the callback number is the caller ID unless they gave a different one.${immigrationSummaryLine_()}
 
 Caller: ${callerName}
 Property: ${propertyName}
@@ -7599,8 +7741,10 @@ async function postLeadToDashboard(session) {
   // --- END detectHumanAsk ---
   const humanAsk = detectHumanAsk_(callerTurns);
   ai_action_final = flagMaintenanceAction(ai_action_final, session.conversation, session.from);
-  if (humanAsk && !/CALLBACK REQUESTED/i.test(ai_action_final || '')) {
-    const detail = (ai_action_final && !/no follow.?up/i.test(ai_action_final)) ? ' ' + ai_action_final : ' Caller asked for a person; see transcript for the reason.';
+  // D-20261214-01 (always false unless LEO_IMMIGRATION_NOT_RESIDENT=true). Not on a maintenance call: the action keeps its MAINTENANCE tag first (a person-ask flag still goes first as before).
+  const leoPromisedCb = leoPromisedCallback_(session.conversation) && !isMaintenanceCall(session.conversation, {});
+  if ((humanAsk || leoPromisedCb) && !/CALLBACK REQUESTED/i.test(ai_action_final || '')) {
+    const detail = (ai_action_final && !/no follow.?up/i.test(ai_action_final)) ? ' ' + ai_action_final : (humanAsk ? ' Caller asked for a person; see transcript for the reason.' : ' Leo told the caller the team will call back; see transcript for the reason.');
     ai_action_final = ('CALLBACK REQUESTED:' + detail).substring(0, 240);
   }
   if (session.loopGuard && session.loopGuard.exit && session.loopGuard._leadFields) {
@@ -7615,6 +7759,11 @@ async function postLeadToDashboard(session) {
     summary = 'NON-LEAD (' + nonLead.label + '). For ' + NONLEAD_ROUTE_TO + '. Not a sales lead.\n' + summary;
     const rest = String(ai_action_final || '').replace(/^\s*NON-LEAD[^:]*:\s*/i, '');
     ai_action_final = ('NON-LEAD FOR ' + NONLEAD_ROUTE_TO.toUpperCase() + ' (' + nonLead.label + '): ' + (rest || 'Take the message and call back.')).substring(0, 240);
+    // D-20261214-01: Leo promised this caller a call back, so the callback flag goes first (status unchanged) and the dashboard lists it.
+    if (leoPromisedCb) {
+      const restCb = rest.replace(/^\s*CALLBACK REQUESTED:?\s*/i, '');
+      ai_action_final = ('CALLBACK REQUESTED: NON-LEAD FOR ' + NONLEAD_ROUTE_TO.toUpperCase() + ' (' + nonLead.label + '): ' + (restCb || 'Leo told the caller ' + NONLEAD_ROUTE_TO + ' will call back.')).substring(0, 240);
+    }
   }
   // D-20261123-01 fix 4: obvious spam is saved as spam, not as a sales lead.
   if (!nonLead && !isMaintenanceCall(session.conversation, {}) && spamCall_(session.conversation)) {
@@ -7665,7 +7814,7 @@ async function postLeadToDashboard(session) {
     ai_action_final = fbFields.ai_action;
     fallbackAiSummary = fbFields.ai_summary;
   }
-  const ai_summary_final = fallbackAiSummary != null ? fallbackAiSummary : ai_summary;
+  const ai_summary_final = prospectStaffWords_(fallbackAiSummary != null ? fallbackAiSummary : ai_summary, !nonLead && leadStatus === 'new' && !isMaintenanceCall(session.conversation, {}));   // D-20261214-01 (unchanged unless switch on)
   // D-20261127-04: the caller asked to go on the waiting list. Flag it in notes
   // and action (unit type + property); bedrooms 1/2/3 when known. Status only
   // changes to 'waitlist' with LEO_WAITLIST_STATUS=true (that status also stops follow-up texts).
@@ -7717,6 +7866,7 @@ async function postLeadToDashboard(session) {
     } catch (e) { console.error('D-20261208-12 lead tag skipped:', e && e.message); }
   }
 
+  ai_action_final = prospectStaffWords_(ai_action_final, !nonLead && (leadStatus === 'new' || leadStatus === 'waitlist') && !isMaintenanceCall(session.conversation, {}));   // D-20261214-01 (unchanged unless switch on)
   try {
     const res = await fetch(LEAD_API_URL, {
       method: 'POST',
