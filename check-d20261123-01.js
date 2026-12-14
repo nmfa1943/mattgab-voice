@@ -1,3 +1,5 @@
+// D-20261214-05: this file checks the by-appointment NMF Saturday wording (the Nov 12 hours), which is still the LEO_NMF_SATURDAY_HOURS=appt mode.
+process.env.LEO_NMF_SATURDAY_HOURS = 'appt';
 // D-20261123-01 (STAGED, not deployed): fixes from the Leo transcript audit of
 // Mon Nov 23, 2026 (leads 200103 to 200120). Loads the real server.js with
 // stubbed Fastify, Anthropic and Twilio. No listen, no network: fetch is a

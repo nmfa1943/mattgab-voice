@@ -1,3 +1,5 @@
+// D-20261214-05: this file checks the by-appointment NMF Saturday wording (the Nov 12 hours), which is still the LEO_NMF_SATURDAY_HOURS=appt mode.
+process.env.LEO_NMF_SATURDAY_HOURS = 'appt';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');

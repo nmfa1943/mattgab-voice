@@ -1,3 +1,5 @@
+// D-20261214-05: this file checks the by-appointment NMF Saturday wording (the Nov 12 hours), which is still the LEO_NMF_SATURDAY_HOURS=appt mode.
+process.env.LEO_NMF_SATURDAY_HOURS = 'appt';
 // D-20261123-03 (STAGED, not deployed): office holidays (Thanksgiving, Christmas
 // Day) and WindSong hours confirmed. Loads the real server.js with
 // stubbed Fastify, Anthropic and Twilio. No listen, no network: fetch is a

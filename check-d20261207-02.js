@@ -1,3 +1,5 @@
+// D-20261214-05: this file checks the by-appointment NMF Saturday wording (the Nov 12 hours), which is still the LEO_NMF_SATURDAY_HOURS=appt mode.
+process.env.LEO_NMF_SATURDAY_HOURS = 'appt';
 // D-20261207-02 (STAGED, not deployed): a caller who asks for a named staff member (Viola, Yanelia, Brian, Angel) gets the office number and that person's
 // extension right away while the office is open (then the message offer), and the real status plus the message offer when it is not.
 // Leads 200193 (Thu Dec 3 12:35 PM Phoenix, "Connect me with Viola Carmona."), 200194 (Thu Dec 3 5:59 PM and 6:01 PM, asked for Viola), 200198 (Fri Dec 4 12:45 PM
