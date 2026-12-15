@@ -55,23 +55,52 @@ const TWO_BR_STATIC_LINE_ = TWO_BR_LEAD_TERM === 6
 // are for any SMS or other written path; current SMS templates do not include
 // hours, but written callers should use hoursFor(..., { written: true }).
 // ============================================================
-const OFFICE_HOURS = {
-  nmf: {
-    // Source: Jenea, 2:12 PM MST Nov 12, 2026: "Yes, NMF is Mon-Fri 9-5,
-    // 5-6 by appointment, Saturday by appointment, Sunday closed. Use those everywhere."
-    en: "Our office is open Monday through Friday, nine A M to five P M, with appointments available from five to six P M. Saturdays are by appointment, and we're closed on Sundays.",
-    es: 'Nuestra oficina está abierta de lunes a viernes, de nueve de la mañana a cinco de la tarde, con citas disponibles de cinco a seis de la tarde. Los sábados son con cita previa y los domingos está cerrada.',
-    enWritten: 'Mon–Fri 9 AM–5 PM, appointments 5–6 PM; Saturday by appointment; Sunday closed',
-    esWritten: 'Lun–vie 9 AM–5 PM, citas de 5–6 PM; sábados con cita previa; domingo cerrado',
+// D-20261214-05: spoken and written clock words for whole hours (6 AM to 8 PM), shared by the
+// hours sentences and the "open right now" lines. 12 is noon.
+const HOUR_WORDS_EN_ = { 6: 'six A M', 7: 'seven A M', 8: 'eight A M', 9: 'nine A M', 10: 'ten A M', 11: 'eleven A M', 12: 'noon', 13: 'one P M', 14: 'two P M', 15: 'three P M', 16: 'four P M', 17: 'five P M', 18: 'six P M', 19: 'seven P M', 20: 'eight P M' };
+const HOUR_WORDS_ES_ = { 6: 'las seis de la mañana', 7: 'las siete de la mañana', 8: 'las ocho de la mañana', 9: 'las nueve de la mañana', 10: 'las diez de la mañana', 11: 'las once de la mañana', 12: 'el mediodía', 13: 'la una de la tarde', 14: 'las dos de la tarde', 15: 'las tres de la tarde', 16: 'las cuatro de la tarde', 17: 'las cinco de la tarde', 18: 'las seis de la tarde', 19: 'las siete de la noche', 20: 'las ocho de la noche' };
+function hourAtEs_(h) { return h === 12 ? 'al mediodía' : 'a ' + HOUR_WORDS_ES_[h]; }          // "a las nueve de la mañana", "al mediodía"
+function hourBareEs_(h) { return String(HOUR_WORDS_ES_[h]).replace(/^las /, ''); }              // "nueve de la mañana" (after "de")
+function hourWritten_(h) { return (h % 12 || 12) + (h < 12 ? ' AM' : ' PM'); }                  // 9 -> "9 AM", 12 -> "12 PM"
+
+// D-20261214-05: NMF Saturday hours come from ONE setting. Railway variable LEO_NMF_SATURDAY_HOURS:
+//   unset or "9-12"  open Saturday 9 AM to 12 PM (24 hour clock, open-close, whole hours, Phoenix time). Default.
+//   "appt"           Saturday by appointment only (the hours from Nov 12, 2026): instant rollback, no redeploy.
+// Any other value is ignored (the default is used) and a warning is logged. Source: Jenea Sanchez, Dec 14, 2026, relaying
+// Viola: the NMF office opens Saturdays 9 AM to 12 PM (effective Saturday Dec 19, 2026).
+const NMF_SATURDAY_DEFAULT_ = [9, 12];
+function parseNmfSaturday_(raw) {
+  const v = String(raw == null ? '' : raw).trim().toLowerCase();
+  if (v === '') return NMF_SATURDAY_DEFAULT_.slice();
+  if (v === 'appt' || v === 'appointment') return null;
+  const m = v.match(/^(\d{1,2})\s*-\s*(\d{1,2})$/);
+  if (m) { const o = Number(m[1]), c = Number(m[2]); if (o >= 6 && c <= 20 && o < c) return [o, c]; }
+  console.error('LEO_NMF_SATURDAY_HOURS ignored (use "9-12" or "appt"); using the default 9-12');
+  return NMF_SATURDAY_DEFAULT_.slice();
+}
+const NMF_SATURDAY_ = parseNmfSaturday_(process.env.LEO_NMF_SATURDAY_HOURS);
+function buildNmfHours_(sat) {
+  const satEn = sat ? " On Saturdays we're open from " + HOUR_WORDS_EN_[sat[0]] + ' to ' + HOUR_WORDS_EN_[sat[1]] + ", and we're closed on Sundays." : " Saturdays are by appointment, and we're closed on Sundays.";
+  const satEs = sat ? ' Los sábados abrimos de ' + hourBareEs_(sat[0]) + ' ' + hourAtEs_(sat[1]) + ', y los domingos está cerrada.' : ' Los sábados son con cita previa y los domingos está cerrada.';
+  return {
+    en: 'Our office is open Monday through Friday, nine A M to five P M, with appointments available from five to six P M.' + satEn,
+    es: 'Nuestra oficina está abierta de lunes a viernes, de nueve de la mañana a cinco de la tarde, con citas disponibles de cinco a seis de la tarde.' + satEs,
+    enWritten: 'Mon–Fri 9 AM–5 PM, appointments 5–6 PM; ' + (sat ? 'Saturday ' + hourWritten_(sat[0]) + '–' + hourWritten_(sat[1]) : 'Saturday by appointment') + '; Sunday closed',
+    esWritten: 'Lun–vie 9 AM–5 PM, citas de 5–6 PM; ' + (sat ? 'sábado ' + hourWritten_(sat[0]) + '–' + hourWritten_(sat[1]) : 'sábados con cita previa') + '; domingo cerrado',
     // D-20261123-01: the same hours as a weekly schedule (24 h clock, America/Phoenix),
-    // so Leo can say whether the office is open RIGHT NOW. Keep in step with en/es above.
-    schedule: { weekday: [9, 17], weekdayAppt: [17, 18], saturday: null, saturdayAppt: true, sunday: null,
+    // so Leo can say whether the office is open RIGHT NOW. Built from the same setting as en/es above.
+    schedule: { weekday: [9, 17], weekdayAppt: [17, 18], saturday: sat, saturdayAppt: !sat, sunday: null,
       apptNowEn: 'Right now the office is closed for walk-ins. From five to six P M it is open by appointment only.',
       apptNowEs: 'En este momento la oficina está cerrada sin cita. De cinco a seis de la tarde atiende solo con cita previa.',
       satNoteEn: ' Saturdays are by appointment only.', satNoteEs: ' Los sábados son solo con cita previa.',
       daysEn: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
       daysEs: ['el domingo', 'el lunes', 'el martes', 'el miércoles', 'el jueves', 'el viernes', 'el sábado'] }
-  },
+  };
+}
+
+const OFFICE_HOURS = {
+  // Source: Jenea, 2:12 PM MST Nov 12, 2026: "NMF is Mon-Fri 9-5, 5-6 by appointment, Sunday closed." Saturday: D-20261214-05 (see NMF_SATURDAY_ above).
+  nmf: buildNmfHours_(NMF_SATURDAY_),
   windsong: {
     // Source: values match the website and shared/HOURS.md. D-20261123-03 note (Jenea, 9:26 AM MST Nov 23, 2026 (D-20261123-03)):
     // WindSong is Mon-Fri 9-5, Sat 10-3, closed Sunday. D-20261124-14: NEEDS JENEA CONFIRM.
@@ -109,7 +138,8 @@ const OFFICE_HOLIDAYS = {
 const HOLIDAY_NAMES_ = {
   thanksgiving: { en: 'Thanksgiving', es: 'el Día de Acción de Gracias' },
   christmas: { en: 'Christmas Day', es: 'el Día de Navidad' },
-  date: { en: 'the holiday', es: 'el día festivo' }
+  date: { en: 'the holiday', es: 'el día festivo' },
+  closure: { en: 'a scheduled closure', es: 'un cierre programado' }
 };
 function parseHolidayEnv_(raw) {
   const out = { shared: [], nmf: [], windsong: [] };
@@ -120,6 +150,34 @@ function parseHolidayEnv_(raw) {
   return out;
 }
 const OFFICE_HOLIDAYS_ENV_ = parseHolidayEnv_(process.env.LEO_OFFICE_HOLIDAYS);
+// D-20261214-05 (S1): NMF Saturdays treated as CLOSED all day until Viola confirms. Same two dates as the website
+// (office-holidays.php MG_NMF_SATURDAY_CLOSED), so calls, chat, texts and the booking page agree. NMF only; WindSong is not affected.
+// To reopen a date: delete it from this list, or set the Railway variable LEO_NMF_SATURDAY_CLOSED (a comma list of real YYYY-MM-DD dates
+// replaces this list; the word none clears it; any malformed value keeps this full default list). No redeploy is needed for the variable, only a restart that Railway does on save.
+const NMF_SATURDAY_CLOSED_DEFAULT_ = ['2026-12-26', '2027-01-02'];
+// R3 (round-2 review): FAIL CLOSED. The result is the default closed list unless the value is exactly the word none (any case, spaces
+// around it ignored) or a comma list in which EVERY item is a real calendar date YYYY-MM-DD. Anything else (space or semicolon
+// separators, banana, null, false, 0, an impossible date such as 2026-02-30, an empty item as in a trailing comma, none mixed with
+// dates) is a typo, not a decision to reopen: log one warning and keep the full default list so no closed Saturday opens by accident.
+function isRealYmd_(x) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(x);
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+}
+function parseNmfSaturdayClosed_(raw) {
+  if (raw == null || String(raw).trim() === '') return NMF_SATURDAY_CLOSED_DEFAULT_.slice();
+  const text = String(raw).trim().toLowerCase();
+  if (text === 'none') return [];
+  const items = text.split(',').map(x => x.trim());
+  const bad = items.filter(x => !isRealYmd_(x));
+  if (bad.length) {
+    console.error('LEO_NMF_SATURDAY_CLOSED is not valid (' + JSON.stringify(String(raw)) + '); every item must be a real date YYYY-MM-DD separated by commas, or the word none. Using the default closed list: ' + NMF_SATURDAY_CLOSED_DEFAULT_.join(','));
+    return NMF_SATURDAY_CLOSED_DEFAULT_.slice();
+  }
+  return items.filter((x, k) => items.indexOf(x) === k);
+}
+const NMF_SATURDAY_CLOSED_ = parseNmfSaturdayClosed_(process.env.LEO_NMF_SATURDAY_CLOSED);
 function thanksgivingDay_(year) {
   const w = new Date(Date.UTC(year, 10, 1)).getUTCDay();
   return 1 + ((4 - w + 7) % 7) + 21;
@@ -130,6 +188,7 @@ function officeHolidayOn_(propKey, y, m, d) {
   if (rules.indexOf('thanksgiving') !== -1 && m === 11 && d === thanksgivingDay_(y)) return Object.assign({ key: 'thanksgiving' }, HOLIDAY_NAMES_.thanksgiving);
   if (rules.indexOf('christmas') !== -1 && m === 12 && d === 25) return Object.assign({ key: 'christmas' }, HOLIDAY_NAMES_.christmas);
   const ymd = y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  if (propKey === 'nmf' && NMF_SATURDAY_CLOSED_.indexOf(ymd) !== -1) return Object.assign({ key: 'closure' }, HOLIDAY_NAMES_.closure);   // D-20261214-05 (S1)
   const lists = [OFFICE_HOLIDAYS.shared, OFFICE_HOLIDAYS[propKey], OFFICE_HOLIDAYS_ENV_.shared, OFFICE_HOLIDAYS_ENV_[propKey]];
   if (lists.some(l => Array.isArray(l) && l.indexOf(ymd) !== -1)) return Object.assign({ key: 'date' }, HOLIDAY_NAMES_.date);
   return null;
@@ -5029,8 +5088,7 @@ function loopGuardLinesBase_(isSpanish) {
 // and "it opens ..." skips them. The message offer is always made either way.
 // ============================================================
 const PHX_OFFSET_MS_ = -7 * 3600 * 1000;
-const HOUR_WORDS_EN_ = { 9: 'nine A M', 10: 'ten A M', 15: 'three P M', 17: 'five P M', 18: 'six P M' };
-const HOUR_WORDS_ES_ = { 9: 'las nueve de la mañana', 10: 'las diez de la mañana', 15: 'las tres de la tarde', 17: 'las cinco de la tarde', 18: 'las seis de la tarde' };
+// D-20261214-05: HOUR_WORDS_EN_ and HOUR_WORDS_ES_ now live next to OFFICE_HOURS at the top of this file.
 function officeStatusNow_(property, nowMs) {
   const key = hoursPropertyKey_(property) || 'nmf';
   const sch = (OFFICE_HOURS[key] || OFFICE_HOURS.nmf).schedule;
@@ -5059,7 +5117,7 @@ function officeStatusNow_(property, nowMs) {
     const whenEn = add === 0 ? 'today' : (add === 1 ? 'tomorrow' : names[dd]);
     const whenEs = add === 0 ? 'hoy' : (add === 1 ? 'mañana' : namesEs[dd]);
     nextEn = ' It opens ' + whenEn + ' at ' + HOUR_WORDS_EN_[r[0]] + '.';
-    nextEs = ' Abre ' + whenEs + ' a ' + HOUR_WORDS_ES_[r[0]] + '.';
+    nextEs = ' Abre ' + whenEs + ' ' + hourAtEs_(r[0]) + '.';
   }
   if (holiday) {
     return { state: 'holiday', holiday: holiday.key, en: 'Today the office is closed all day for ' + holiday.en + '.' + nextEn, es: 'Hoy la oficina está cerrada todo el día por ' + holiday.es + '.' + nextEs };

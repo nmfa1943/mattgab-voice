@@ -1,3 +1,5 @@
+// D-20261214-05: this file checks the by-appointment NMF Saturday wording (the Nov 12 hours), which is still the LEO_NMF_SATURDAY_HOURS=appt mode.
+process.env.LEO_NMF_SATURDAY_HOURS = 'appt';
 // D-20261127-01 (STAGED, not deployed): (a) scripted AI fallback when the AI
 // fails (no hang-up): name, callback number read-back (speech or keypad),
 // reason, ext 3 for emergencies, lead saved with AI FALLBACK; English and

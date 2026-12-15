@@ -1,3 +1,5 @@
+// D-20261214-05: this file checks the by-appointment NMF Saturday wording (the Nov 12 hours), which is still the LEO_NMF_SATURDAY_HOURS=appt mode.
+process.env.LEO_NMF_SATURDAY_HOURS = 'appt';
 // D-20261124-14 (STAGED, not deployed): manager-request name-first flow, hours
 // only if asked, open/closed now, and no main-menu return after a name is
 // captured. Loads the real server.js with stubbed Fastify, Anthropic and Twilio.

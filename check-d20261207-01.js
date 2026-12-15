@@ -1,3 +1,5 @@
+// D-20261214-05: this file checks the by-appointment NMF Saturday wording (the Nov 12 hours), which is still the LEO_NMF_SATURDAY_HOURS=appt mode.
+process.env.LEO_NMF_SATURDAY_HOURS = 'appt';
 // D-20261207-01 (STAGED, not deployed): open-now truth guard. Lead 200194 (Thu Dec 3 2026, 5:59 PM Phoenix): Leo said
 // "Our office is open right now" during the 5 to 6 PM appointment-only hour. Off unless LEO_OPEN_NOW_GUARD is exactly true.
 // Loads the real server.js with stubbed Fastify, Anthropic and Twilio. No listen, no network, no calls, no texts. Fictional callers only.
