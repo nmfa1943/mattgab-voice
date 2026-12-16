@@ -2361,6 +2361,56 @@ function nonLeadBusinessHint_(conversation, opts) {
     'Take a short message for the office: what it is about and the best callback number, one question per turn, then close with "Thank you for calling. Goodbye."' + (opts.isSpanish ? ' In Spanish use formal usted and close with "Gracias por llamar. Adiós."' : '');
 }
 
+// ============================================================
+// D-20261216-04: callers who are not leads (wrong number, vendor or sales, current resident) are not saved as new leads.
+// Evidence: lead 200227 (a wrong-number caller, Dec 13) was saved as a new lead and got the day 0, day 1 and day 3 lead texts; 200205 (wrong number),
+// 200216 (invoices and statements) and 200238 (marketing pitch) were saved as new leads and got the first text; 200215 (asphalt vendor), 200183
+// (Yelp) and several RESIDENT-tagged calls (200138, 200140, 200186, 200190) were saved as status new. D-20261201-02 E only reads the caller's own
+// words for a short vendor / sales / test pattern list, and nothing read "wrong number".
+// Off unless LEO_NONLEAD_CALLERS is exactly true (OFF = byte-identical to before). Never changes a prospect: the caller's own words win.
+//   wrong number  the CALLER says so ("wrong number", "I dialed the wrong ...", "numero equivocado"), or the end-of-call summary says so and the
+//                 caller never asked about a home. Saved with the existing spam status, "NON-LEAD (wrong number)" and no follow-up action.
+//   vendor        the summary starts VENDOR:, or a MESSAGE: / OTHER: summary names a vendor, invoice, solicitation, marketing or sales pitch,
+//                 business listing or a directory / review site. Saved with the existing vendor status (same wording as D-20261201-02 E).
+//   resident      the summary starts RESIDENT:. Saved the way a current resident call already is (status resident, for Viola).
+// Never applies when: the summary starts PROSPECT: or MAINTENANCE:; the caller asked about a bedroom, tour, apply, move, availability, price or
+// a voucher (same veto list as D-20261201-02 E); a housing program or caseworker is placing a client; the call was an AI fallback.
+// ============================================================
+const NONLEAD_CALLERS_ON_ = D0102_ON_('LEO_NONLEAD_CALLERS');
+// Extra prospect words on top of D-20261201-02's veto list (which misses plurals such as "vouchers").
+const NLC4_EXTRA_VETO_RE_ = /\b(vouchers|waiting list|waitlist|wait list|prices?|pricing|deposits?|floor ?plans?|pet policy|income requirements?)\b/;
+const NLC4_WRONG_NEG_RE_ = /\b(not|isnt|wasnt|arent|no es) (a |the )?wrong (number|place|phone|line)\b/;
+const NLC4_WRONG_CALLER_RE_ = /\b(wrong (wrong )*(number|place|phone|line)|mis ?dial\w*|dialed (the |a )?wrong|(i|we) (didnt|did not) mean to call|called (by )?(mistake|accident|error)|numero equivocado|(me )?equivoque (de|el) numero|marque (mal|el numero equivocado)|llame (por error|sin querer))\b/;
+const NLC4_WRONG_SUMMARY_RE_ = /\b(wrong (number|place)|mis ?dial\w*|called (by )?(mistake|error)|dialed (the |a )?wrong)\b/;
+const NLC4_VENDOR_SUMMARY_RE_ = /\b(vendors?|solicit\w*|telemarket\w*|(marketing|sales) (pitch|call|rep|offer)\w*|cold call\w*|invoices?|business (opportunity|listing)|directory listing|business owners? account|(from|with) (yelp|angi|thumbtack|homeadvisor|nextdoor|bbb|better business bureau))\b/;
+function nlc4Norm_(t) {
+  return normalizeForMatch_(String(t || '').replace(/&#0*39;|&apos;|&rsquo;/g, "'")).replace(/[\u2019']/g, '');
+}
+// Pure: 'wrong_number' | 'vendor' | 'resident' | null. referral = a housing program / caseworker call (always a lead).
+function nonLeadCallerKindFromText_(callerText, summary, action, referral) {
+  const sum = String(summary || '').trim();
+  const m = /^([A-Z]+)\s*:/.exec(sum);
+  const tag = m ? m[1] : '';
+  if (tag === 'PROSPECT' || tag === 'MAINTENANCE') return null;
+  const t = nlc4Norm_(callerText);
+  if (referral || NL_PROSPECT_VETO_RE_.test(t) || NLC4_EXTRA_VETO_RE_.test(t)) return null;
+  const words = t.split(/\s+/).filter(Boolean).length;
+  const s = nlc4Norm_(sum.replace(/^[A-Z]+\s*:\s*/, '')).slice(0, 300);
+  const a = nlc4Norm_(action).slice(0, 200);
+  const plain = (tag === '' || tag === 'OTHER' || tag === 'MESSAGE');
+  if (!NLC4_WRONG_NEG_RE_.test(t) && words <= 80 && NLC4_WRONG_CALLER_RE_.test(t)) return 'wrong_number';
+  if (plain && NLC4_WRONG_SUMMARY_RE_.test(s)) return 'wrong_number';
+  if (tag === 'VENDOR') return 'vendor';
+  if (tag === 'RESIDENT') return 'resident';
+  if (plain && NLC4_VENDOR_SUMMARY_RE_.test(s + ' ' + a)) return 'vendor';
+  return null;
+}
+function nonLeadCallerKind_(conversation, summary, action) {
+  if (!NONLEAD_CALLERS_ON_) return null;
+  try { return nonLeadCallerKindFromText_(callerTurnsText_(conversation), summary, action, housingReferralCall_(conversation)); }
+  catch (e) { return null; }
+}
+
 function d0102TurnHints_(conversation, opts) {
   let s = '';
   try {
@@ -7810,7 +7860,13 @@ async function postLeadToDashboard(session) {
   }
   // D-20261120 fix 3: tag non-lead calls for Viola, not as NMF sales leads.
   let leadStatus = 'new';
-  const nonLead = isMaintenanceCall(session.conversation, {}) ? null : classifyNonLeadCall_(session.conversation);
+  let nonLead = isMaintenanceCall(session.conversation, {}) ? null : classifyNonLeadCall_(session.conversation);
+  // D-20261216-04 (always null unless LEO_NONLEAD_CALLERS=true): wrong number, vendor or resident by the caller's words and the call summary.
+  let callerKind = null;
+  if (NONLEAD_CALLERS_ON_ && !nonLead && !isMaintenanceCall(session.conversation, {}) && !session.aiFallback && !(session.loopGuard && session.loopGuard.exit)) {
+    callerKind = nonLeadCallerKind_(session.conversation, ai_summary, ai_action_final);
+    if (callerKind === 'resident') nonLead = { kind: 'resident', label: 'current resident' };
+  }
   if (nonLead) {
     // D-20261123-01 fix 4: residents get RESIDENT_LEAD_STATUS (default 'resident'), other non-leads NONLEAD_LEAD_STATUS.
     leadStatus = nonLead.kind === 'resident' ? RESIDENT_LEAD_STATUS : NONLEAD_LEAD_STATUS;
@@ -7829,15 +7885,23 @@ async function postLeadToDashboard(session) {
     summary = 'SPAM (robocall, sales pitch or scam). Not a sales lead. No callback needed.\n' + summary;
     ai_action_final = 'SPAM: no follow-up needed. Not a sales lead.';
   }
+  // D-20261216-04: a wrong-number caller is saved with the spam status (an existing status every lead text already skips), not as a new lead.
+  if (callerKind === 'wrong_number' && leadStatus === 'new') {
+    leadStatus = SPAM_LEAD_STATUS;
+    summary = 'NON-LEAD (wrong number, D-20261216-04). WRONG NUMBER. Not a sales lead. No lead texts.\n' + summary;
+    ai_action_final = 'NON-LEAD (wrong number): not a sales lead. No follow-up needed.';
+    console.log('Non-lead call tagged (D-20261216-04): wrong number');
+  }
   // D-20261201-02 E: vendor, sales and test calls are tagged (status vendor, or test), never left as a new lead.
   // 'vendor' and 'test' are existing statuses that every automatic lead text already skips.
   let bizCall = null;
-  if (NONLEAD_TAG_ON_ && !nonLead && leadStatus === 'new' && !isMaintenanceCall(session.conversation, {})) {
-    bizCall = nonLeadBusinessCall_(session.conversation);
+  if ((NONLEAD_TAG_ON_ || callerKind === 'vendor') && !nonLead && leadStatus === 'new' && !isMaintenanceCall(session.conversation, {})) {
+    bizCall = NONLEAD_TAG_ON_ ? nonLeadBusinessCall_(session.conversation) : null;
+    if (!bizCall && callerKind === 'vendor') bizCall = { kind: 'vendor', label: 'vendor or service company', tagId: 'D-20261216-04' };   // D-20261216-04
     if (bizCall) {
       leadStatus = bizCall.kind === 'test' ? 'test' : VENDOR_LEAD_STATUS_;
       const tag = bizCall.kind === 'test' ? 'TEST CALL' : (bizCall.kind === 'sales' ? 'SALES CALL' : 'VENDOR CALL');
-      summary = 'NON-LEAD (' + bizCall.label + ', D-20261201-02). ' + tag + '. Not a sales lead. No lead texts.\n' + summary;
+      summary = 'NON-LEAD (' + bizCall.label + ', ' + (bizCall.tagId || 'D-20261201-02') + '). ' + tag + '. Not a sales lead. No lead texts.\n' + summary;
       const restB = String(ai_action_final || '').replace(/^\s*(CALLBACK REQUESTED:|NON-LEAD[^:]*:)\s*/i, '');
       ai_action_final = ('NON-LEAD (' + tag.toLowerCase() + '): not a sales lead. ' + (bizCall.kind === 'vendor' ? 'Pass the message to the office. ' : '') + restB).trim().substring(0, 240);
       console.log('Non-lead call tagged (D-20261201-02 E): ' + bizCall.kind);
@@ -7861,7 +7925,7 @@ async function postLeadToDashboard(session) {
   let fallbackAiSummary = null;
   const fbFields = aiFallbackLeadFields_(session);
   if (fbFields) {
-    if (bizCall) { leadStatus = 'new'; summary = summary.replace(/^NON-LEAD \([^\n]*D-20261201-02\)[^\n]*\n/, ''); }   // AI fallback: never auto-tagged
+    if (bizCall) { leadStatus = 'new'; summary = summary.replace(/^NON-LEAD \([^\n]*(D-20261201-02|D-20261216-04)\)[^\n]*\n/, ''); }   // AI fallback: never auto-tagged
     if (fbFields.name) callerName = fbFields.name;
     if (fbFields.phone) storedPhone = fbFields.phone;
     if (leadStatus === SPAM_LEAD_STATUS) {
