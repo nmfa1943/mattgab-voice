@@ -341,3 +341,10 @@ test('D-20261216-04 R-B: without a call back request the vendor retag still happ
   const v = await post(on, VENDOR_INV_NOCB, SUM('MESSAGE: Unknown caller asking for manager regarding invoices.', 'Take a message for the office'));
   assert.equal(v.status, 'vendor');
 });
+
+test('D-20261216-04 round 3 review: "place" is not filler; asking whether this is the right place keeps a call a lead (English and Spanish)', () => {
+  for (const [en, es, sum] of [['wrong number, is this the right place?', 'numero equivocado, es este el lugar correcto?', ''], ['Is this the place', 'Es este el lugar', 'OTHER: Caller reached wrong number']]) {
+    for (const sm of [sum, 'OTHER: Caller reached wrong number']) { assert.equal(K(on, en, sm), null, en); assert.equal(K(on, es, sm), null, es); }
+  }
+  assert.equal(K(on, 'I dialed the wrong place', ''), 'wrong_number');
+});
