@@ -80,7 +80,7 @@ const NOTHING_WRONG = [U('I am calling about my account.'), A('Of course, can I 
 const VENDOR_INV = [U("I'd like to speak to the manager regarding invoices and statements."), A('Of course. Before I give you the office number, can I get your first name?'), U('Dave.'), A('Thanks Dave. What would you like me to tell the team?'), U('We would like a callback.')];
 const VENDOR_PITCH = [U('You may be missing out on customers searching for your business.'), A('I can take a message for the office. What is it about?'), U('A marketing opportunity.')];
 const VENDOR_TAG = [U('Hi, my name is Tom. I am with Granite Asphalt and we have leftover material from a job next door.'), A('I can take a message for the team.'), U('Call me at this number.')];
-const RESIDENT_TAG = [U('Hi, I need to speak with someone about my account.'), A('Can I get your first name?'), U('Lena, unit B12.'), A('Thanks Lena. I will pass that to the team.')];
+const RESIDENT_TAG = [U('Hi, I need to speak with someone about my account.'), A('Can I get your first name?'), U('Lena, I am in building B.'), A('Thanks Lena. I will pass that to the team.')];
 const PROSPECT_CALL = [U('Do you have any two bedroom apartments available?'), A('Yes, we do. Would you like to tour?'), U('Yes please. My name is Sam.')];
 const REFERRAL = [U("Hi, I'm a caseworker with a housing program calling for a client. It's a wrong number if you do not take vouchers."), A('We do take vouchers. How can I help?')];
 
@@ -149,7 +149,7 @@ test('D-20261216-04 wrong number call: OFF is saved as a new lead (today); ON is
     const b = await post(on, msgs, OTHER_BRIEF);
     assert.equal(b.status, 'spam');
     assert.match(String(b.notes || b.summary || ''), /(^|\n)NON-LEAD \(wrong number, D-20261216-04\)\. WRONG NUMBER\. Not a sales lead\. No lead texts\./);
-    assert.match(b.ai_action, /^NON-LEAD \(wrong number\): not a sales lead\. No follow-up needed\.$/);
+    assert.match(b.ai_action, /^NON-LEAD \(wrong number\): not a sales lead\. /);   // R2: the call's own action text is kept after the prefix
   }
 });
 test('D-20261216-04 prospects stay leads with the switch ON', async () => {
@@ -171,7 +171,7 @@ test('D-20261216-04 vendor by summary: OFF new, ON vendor (same wording as D-202
   }
 });
 test('D-20261216-04 resident by summary tag: OFF new, ON resident for Viola', async () => {
-  const sum = SUM('RESIDENT: Lena at NMFA, unit B12, needs to speak with someone about her account.', 'CALLBACK REQUESTED: account question');
+  const sum = SUM('RESIDENT: Lena at NMFA needs to speak with someone about her account.', 'CALLBACK REQUESTED: account question');
   const a = await post(off, RESIDENT_TAG, sum);
   assert.equal(a.status, 'new');
   const b = await post(on, RESIDENT_TAG, sum);
@@ -211,3 +211,66 @@ test('D-20261216-04 switch OFF: whole posted lead is identical for every made-up
     assert.doesNotMatch(JSON.stringify(a), /D-20261216-04/);
   }
 });
+
+// ===== Code detective review fixes (R1 protect list, R2 callback) =====
+// Probes from /workspace/cd-review-D-20261216-04/probes/probe.php and probe2.php (copied into the package, tests/cd-probes), made-up phrases only.
+const PROBE1 = [["Hi, sorry I called the wrong number earlier, I am calling about the property on Aster","OTHER: caller asked about property",""],["Hi I think I dialed the wrong number before. Is this North Mountain Foothills? My sister lives there","OTHER: caller",""],["Hello, can you tell me the pet policy? Sorry if this is the wrong number","MESSAGE: pets",""],["Do you accept dogs? I may have the wrong number","OTHER: x",""],["I am looking at your listing on Zillow. Wrong number? no","OTHER: x",""],["I need housing for my family, we got evicted. Is this the right place? wrong number maybe","OTHER: x",""],["Yes I want to rent","MESSAGE: Caller is from a cleaning company wants to speak to the manager about services",""],["I have an invoice question","MESSAGE: Caller asked about an invoice for their rent",""],["hi I want to know if you have any openings, my sales job moved me here","OTHER: sales rep relocating wants openings",""],["Is this the leasing office? I got a call from this number","OTHER: Caller reached by mistake",""],["no hablo ingles, numero equivocado? busco casa","OTHER: x",""],["numero equivocado","RESIDENT: tenant",""],["yes I live there, my rent is late, I want to apply for a transfer","RESIDENT: resident",""],["I am a vendor of cleaning and I also need a place for my mom","VENDOR: vendor",""],["hello","VENDOR: Caller wanted to rent a unit",""],["I would like to move to Phoenix","VENDOR: x",""],["I lost my job, and I was told to call about assistance with rent","MESSAGE: caller from a program, vendor payment for rent",""],["I called by accident, hello? I would like info about the community","OTHER: x",""],["we are interested in the community","OTHER: wrong place call",""],["Is this Windsong? I wanted a two bed","OTHER: marketing pitch for a two bedroom",""],["My landlord told me to call - I am looking for an affordable home","MESSAGE: x","solicitation of a flyer"],["hello hello","MESSAGE: Caller wanted information about business owners account?",""]];
+const PROBE2 = ["Perdon, me equivoque de numero, quiero rentar un apartamento","Perdon, numero equivocado? quiero informacion sobre las rentas","Hola, llame por error, me gustaria saber el precio de la renta","Hola me equivoque pero estoy interesada en un departamento de dos recamaras","Hola llame por error, necesito vivienda para mi familia","Sorry I called by mistake, I want to rent an apartment","Sorry, wrong number, I would like to rent something there","wrong number sorry, what are your move in specials and rent","I dialed the wrong number first, now I want information about your community","wrong number. do you take pets","wrong number. is there a lease option","I misdialed earlier, I am looking at a unit on Zillow"];
+const PAIRS = [["rent","renta"],["rent","rentar"],["rent","alquiler"],["rental","alquilar"],["lease","arrendamiento"],["lease","contrato"],["apartment","apartamento"],["apartment","departamento"],["apartments","apartamentos"],["apt","apto"],["unit","unidad"],["condo","condominio"],["house","casa"],["housing","vivienda"],["home","hogar"],["place to live","lugar para vivir"],["room","cuarto"],["bedroom","recamara"],["bedrooms","habitaciones"],["bedroom","habitacion"],["studio","estudio"],["bathroom","bano"],["tour","recorrido"],["visit","visitar"],["showing","mostrar"],["appointment","cita"],["see the apartment","ver el apartamento"],["apply","aplicar"],["applying","aplicando"],["application","solicitud"],["application","aplicacion"],["applicant","solicitante"],["move in","mudarme"],["moving","mudanza"],["relocating","reubicando"],["available","disponible"],["availability","disponibilidad"],["vacancy","vacante"],["openings","vacantes"],["listing","anuncio"],["ad","letrero"],["flyer","volante"],["sign","cartel"],["zillow","zillow"],["info","info"],["information","informacion"],["interested","interesado"],["interested","interesada"],["community","comunidad"],["neighborhood","vecindario"],["property","propiedad"],["pets","mascotas"],["pet","mascota"],["dog","perro"],["cat","gato"],["eviction","desalojo"],["evicted","desalojado"],["family","familia"],["kids","ninos"],["affordable","accesible"],["affordable","economico"],["income","ingresos"],["credit","credito"],["background check","antecedentes"],["deposit","deposito"],["fee","cuota"],["price","precio"],["pricing","precios"],["cost","costo"],["how much","cuanto cuesta"],["special","oferta"],["discount","descuento"],["floor plan","plano"],["parking","estacionamiento"],["laundry","lavanderia"],["amenities","amenidades"],["utilities","servicios"],["section 8","seccion 8"],["voucher","vale"],["vouchers","vales"],["waitlist","lista de espera"],["waiting list","lista de espera"],["caseworker","trabajador social"],["housing program","programa de vivienda"],["leasing office","oficina de renta"],["leasing","arrendar"],["office hours","horario de oficina"],["call me back","llamenme"],["call back","devolver la llamada"],["callback","regresar la llamada"],["do you take pets","aceptan mascotas"],["do you have","tienen"],["is there","hay"],["how many","cuantos"],["what is the rent","cual es la renta"],["move in specials","ofertas de mudanza"],["sister","hermana"],["brother","hermano"],["friend","amigo"],["mom","mama"],["dad","papa"],["son","hijo"],["daughter","hija"],["husband","esposo"],["wife","esposa"],["hud","hud"],["income requirements","requisitos de ingresos"]];
+test('D-20261216-04 R1: probe.php, every prospect-like call is NOT tagged (only invoice 7, plain wrong number 11 and the business-owners pitch 21 are)', () => {
+  const bad = [];
+  PROBE1.forEach((c, i) => { const want = ({ 7: 'vendor', 11: 'wrong_number', 21: 'vendor' })[i] || null; const got = K(on, c[0], c[1], c[2]); if (got !== want) bad.push(i + '=' + got); });
+  assert.deepEqual(bad, []);
+});
+test('D-20261216-04 R1: probe2.php, English and Spanish rent / price / pets / Zillow / community / lease are NOT tagged', () => {
+  assert.equal(PROBE2.length, 12);
+  assert.deepEqual(PROBE2.map((c, i) => [i, K(on, c, 'OTHER: x')]).filter(x => x[1] !== null), []);
+});
+test('D-20261216-04 R1: Spanish parity, every English protect word alone and its Spanish partner alone keep a wrong number call from being tagged', () => {
+  assert.ok(PAIRS.length >= 100);
+  assert.deepEqual(PAIRS.filter(p => K(on, 'sorry wrong number ' + p[0], '') !== null).map(p => p[0]), []);
+  assert.deepEqual(PAIRS.filter(p => K(on, 'perdon numero equivocado ' + p[1], '') !== null).map(p => p[1]), []);
+  assert.equal(PAIRS.filter(p => !String(p[1]).trim()).length, 0);
+});
+test('D-20261216-04 R1: plain wrong numbers are still tagged; word caps; summary-only rule needs a short call', () => {
+  for (const c of ['Sorry, wrong number.', 'Oops, I called by mistake, sorry.', 'Perdon, numero equivocado.', 'Hello? I was trying to reach my pharmacy, wrong number, sorry']) assert.equal(K(on, c, 'OTHER: x'), 'wrong_number', c);
+  assert.equal(K(on, 'blah '.repeat(41) + ' wrong number', ''), null);
+  assert.equal(K(on, 'blah '.repeat(37) + ' wrong number', ''), 'wrong_number');
+  assert.equal(K(on, 'blah '.repeat(26), 'OTHER: Caller reached wrong number'), null);
+  assert.equal(K(on, 'blah '.repeat(25), 'OTHER: Caller reached wrong number'), 'wrong_number');
+  assert.equal(K(on, 'we are interested in the community', 'OTHER: wrong place call'), null);
+  assert.equal(K(on, 'any openings', 'OTHER: sales rep relocating wants openings'), null);
+  assert.equal(K(on, 'ok', 'OTHER: Wrong number but the caller stayed on the line and asked about the community'), null);
+  assert.equal(K(on, 'Por favor hable o ingrese el numero de confirmacion en el teclado. Buzon de voz. ' + 'x '.repeat(40), 'OTHER: Wrong number, a recording answered'), 'wrong_number');
+  assert.equal(K(on, 'I was calling about contact information for my billing', 'MESSAGE: invoice and statements question, vendor'), 'vendor');
+  assert.equal(K(on, 'I need information', 'MESSAGE: vendor invoice'), null);
+  for (const c of ['Perdon, me equivoque de numero, quiero rentar un apartamento', 'Hola, llame por error, me gustaria saber el precio de la renta', 'Hola llame por error, necesito vivienda para mi familia']) assert.equal(K(on, c, 'OTHER: x'), null, c);
+});
+test('D-20261216-04 R2: a wrong number is never tagged when a call back was asked for, and the call back is not wiped', async () => {
+  assert.equal(K(on, 'wrong number, please call this number back', ''), null);
+  assert.equal(K(on, 'ok', 'OTHER: Unknown caller initially reached wrong number', 'Unresolved, no information captured, call this number back'), null);
+  assert.equal(K(on, 'Can place an order for?', 'Unknown caller initially reached wrong number but stayed on the line. After clarification about leasing services, the caller said Go ahead', 'Unresolved, call this number back'), null);
+  assert.equal(K(on, 'wrong number', 'OTHER: Caller reached wrong number', 'CALLBACK REQUESTED: caller asked to speak to someone'), null);
+  assert.equal(on.nonLeadCallerKindFromText_('wrong number', 'OTHER: Caller reached wrong number', '', false, true), null);   // Leo promised a call back
+  assert.equal(K(on, 'wrong number', 'OTHER: Caller reached wrong number', 'Follow up - no name captured. Call back to confirm this was resolved.'), 'wrong_number');   // stock action
+  assert.equal(K(on, 'wrong number', 'OTHER: Caller reached wrong number', 'No callback needed, no follow-up'), 'wrong_number');
+  assert.equal(K(on, 'invoices please, call us back', 'MESSAGE: caller asked about an invoice', 'CALLBACK REQUESTED: invoice'), 'vendor');   // vendor calls keep their call back in the action
+  // whole call through postLeadToDashboard
+  // Leo's own promise is only read when LEO_IMMIGRATION_NOT_RESIDENT is true (not set on Railway today); the callback words in the caller's lines, summary and action work without it.
+  const onP = loadHelpers(Object.assign({}, LIVE, { LEO_NONLEAD_CALLERS: 'true', LEO_IMMIGRATION_NOT_RESIDENT: 'true' }));
+  const cb = await post(onP, [U('Sorry, wrong number.'), A('No problem. I will pass your message to Viola and she will call you back at this number.'), U('Ok thanks.')], OTHER_BRIEF);
+  assert.equal(cb.status, 'new');
+  assert.doesNotMatch(String(cb.notes || cb.summary || ''), /D-20261216-04/);
+  const cb2 = await post(on, WRONG_EN, SUM('OTHER: Unknown caller initially reached wrong number', 'Unresolved, call this number back'));
+  assert.equal(cb2.status, 'new');
+  assert.match(cb2.ai_action, /call this number back/);
+  const keep = await post(on, WRONG_EN, SUM('OTHER: Caller reached wrong number', 'Follow up - no name captured. Call back to confirm this was resolved.'));
+  assert.equal(keep.status, 'spam');
+  assert.match(keep.ai_action, /^NON-LEAD \(wrong number\): not a sales lead\. Follow up - no name captured\. Call back to confirm this was resolved\./);
+});
+test('D-20261216-04 R1: a resident who gives a unit number is not tagged by this rule (doubt, the live summary-tag rules still stop the texts)', async () => {
+  const c = [U('Hi, I need to speak with someone about my account.'), A('Can I get your first name?'), U('Lena, unit B12.'), A('Thanks Lena. I will pass that to the team.')];
+  const p = await post(on, c, SUM('RESIDENT: Lena at NMFA, unit B12, needs to speak with someone about her account.', 'CALLBACK REQUESTED: account question'));
+  assert.equal(p.status, 'new');
+});
+

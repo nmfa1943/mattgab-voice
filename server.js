@@ -2379,35 +2379,64 @@ function nonLeadBusinessHint_(conversation, opts) {
 const NONLEAD_CALLERS_ON_ = D0102_ON_('LEO_NONLEAD_CALLERS');
 // Extra prospect words on top of D-20261201-02's veto list (which misses plurals such as "vouchers").
 const NLC4_EXTRA_VETO_RE_ = /\b(vouchers|waiting list|waitlist|wait list|prices?|pricing|deposits?|floor ?plans?|pet policy|income requirements?)\b/;
+// R1 (Code detective): the wide protect list, English and Spanish, generated from one spec shared with the website file lead-nonlead-callers.php.
+// V_CORE = any housing or prospect word; V_RENT = rent words (caller only); V_SUM = what in a summary shows a prospect.
+const NLC4_V_RENT_ = /\b(rent(s|al|als|ing|ed)?|renta|rentas|rentar|rentando|rento|rentan|alquil\w*|arrend\w*)\b/;
+const NLC4_V_CORE_ = /\b(leases?|leased|leasing|lease option|contrato|arrendamiento|apartments?|apts?|apartamentos?|aptos?|departamentos?|depas?|units?|unidad(es)?|condos?|condominios?|houses?|housing|homes?|casas?|vivienda|viviendas|hogar(es)?|place to (live|stay)|places to (live|stay)|lugar(es)? (para|donde) (vivir|quedar\w*)|rooms?|cuartos?|bed(s|room|rooms)?|bd|br|recamaras?|habitacion(es)?|studios?|estudios?|bath(s|room|rooms)?|banos?|tours?|touring|recorrido|recorridos|visit\w*|showings?|mostrar|appointments?|citas?|cita|see (it|the|a|an|one)|ver (el|la|los|las|un|una)|appl(y|ying|ied|ication|ications|icant|icants)|aplicar|aplicando|aplicacion|aplicaciones|solicitud|solicitudes|solicitar|solicitante|move in|move-in|moving|move here|move to|relocat\w*|mudar\w*|mudanza|reubic\w*|traslad\w*|available|availability|vacanc\w*|openings?|disponible|disponibles|disponibilidad|vacantes?|listings?|listed|zillow|craigslist|facebook|website|flyer|flyers|banner|signs?|ads?|your ad|anuncios?|volantes?|letreros?|carteles?|cartel|pagina|info|information|informacion|inform\w*|interest\w*|interes\w*|community|comunidad|neighbou?rhood|vecindario|propert(y|ies)|propiedad(es)?|pets?|dogs?|cats?|animals?|mascotas?|perros?|gatos?|animales|evict\w*|desalo\w*|famil\w*|kids?|children|ninos?|hijos?|afford\w*|accesible|economic[oa]s?|income|incomes|ingresos?|credit|credito|background|antecedentes|deposits?|depositos?|fees?|cuotas?|prices?|pricing|precios?|costs?|costo|costos|cuesta\w*|cuanto (cuesta|es|cobran|piden|vale)|how much|specials?|ofertas?|discounts?|descuentos?|concessions?|floor ?plans?|planos?|parking|estacionamiento|laundry|lavanderia|amenit\w*|amenidad\w*|utilities|servicios|section 8|seccion 8|vouchers?|vales?|hud|waiting list|wait list|waitlist|lista de espera|income requirements?|requisitos|leasing|arrendar|office hours|horario|horarios|move in specials|ofertas de mudanza|do you (have|take|accept|allow|offer)|tienen|aceptan|permiten|ofrecen|is there|are there|hay|how many|cuantos|cuantas|what is the|cual es|que precio|north mountain|foothills|windsong|wind song|nmfa?|mattgab|aster|sister|brother|mom|mother|dad|father|friend|friends|cousin|son|daughter|husband|wife|nephew|niece|grandma|grandmother|hermana|hermano|mama|papa|amigo|amiga|amigos|hijo|hija|esposo|esposa|sobrino|sobrina|abuela|tia|tio|primo|prima)\b/;
+const NLC4_V_SUM_ = /\b(apartments?|apts?|apartamentos?|departamentos?|units?|condos?|houses?|housing|casas?|vivienda|bed(s|room|rooms)?|recamaras?|habitacion(es)?|studios?|tours?|touring|recorrido|appl(y|ying|ication|ications|icant|icants)|aplicar|aplicacion|solicitud|move in|move-in|moving|relocat\w*|mudar\w*|mudanza|available|availability|vacanc\w*|openings?|disponible|disponibilidad|pets?|dogs?|cats?|mascotas?|evict\w*|desalo\w*|afford\w*|income|ingresos|deposits?|depositos?|prices?|pricing|precios?|how much|cuanto cuesta|specials?|floor ?plans?|section 8|seccion 8|vouchers?|vales|waitlist|waiting list|wait list|lista de espera|leases?|inquir\w*|interested|stayed on|remained on|stayed on the line|go ahead|wanted to (know|rent|tour|see)|wants? to (know|rent|tour|see)|(looking|looks|searching|search) for (an |a |some )?(apartment|place|home|unit|rental|housing|house)|(to|want|wants|wanted|wanting|looking to|trying to|interested in|quiero|quiere|desea|necesito|necesita) (rent|rentar|renting|alquilar)|rent (a|an|the|one|it|something)|rentar|alquilar)\b/;
+const NLC4_CALLBACK_ = /\b(call (me |us |him |her |them |the caller |this number |that number |my number )*back|callbacks?|call back|return (my|the|his|her|their|our) call|call (this|that|my|the) number|give (me|us|him|her) a call|have (someone|somebody|him|her|them) call|llamen(me|nos)|llameme|llamenos|marquen|devuelv\w* la llamada|devolver la llamada|regres\w* la llamada|llamar de vuelta|me pueden llamar|me llaman|numero de regreso)\b/;
+const NLC4_CALLBACK_NEG_ = /\b(no|not|without|never|nothing|none|ningun|ninguna|sin) (a |an |any |need (for|to) |needed |necesita |necesito )?(call ?backs?|call back|follow ?-?up|return calls?|llamada|callback needed)\w*/g;
+const NLC4_AUTOMATED_ = /\b(please (speak|enter|press|hold|stay|say)|press (\d|one|two|three|star|pound)|keypad|confirmation number|at the tone|after the (tone|beep)|voicemail|voice mail|mailbox|not available|automated|recording|this call may be|por favor (hable|ingrese|presione|marque|diga|espere)|oprima|teclado|numero de confirmacion|despues del tono|buzon de voz|grabacion|mensaje automatico)\b/;
+const NLC4_CB_BOILER_ = /\bcall back to (confirm|verify|check) (that |this |it )?(this |it )?(was |is )?(resolved|a wrong number|handled)\b/g;
+const NLC4_NEUTRAL_ = /\b(contact|billing|payment|account|bank|banking|mailing|company|business|tax) (info|information|details)\b|\b(informacion|datos) (de contacto|de pago|de cuenta|bancari[ao]s?)\b/g;
+const NLC4_REFERRER_RE_ = /\b(housing authority|housing program|housing programs|housing services|housing navigator|rehousing|hud vash|vash|home inc|caseworker|case worker|case manager|social worker|autoridad de vivienda|programa de vivienda|trabajador social|trabajadora social)\b/;
 const NLC4_WRONG_NEG_RE_ = /\b(not|isnt|wasnt|arent|no es) (a |the )?wrong (number|place|phone|line)\b/;
 const NLC4_WRONG_CALLER_RE_ = /\b(wrong (wrong )*(number|place|phone|line)|mis ?dial\w*|dialed (the |a )?wrong|(i|we) (didnt|did not) mean to call|called (by )?(mistake|accident|error)|numero equivocado|(me )?equivoque (de|el) numero|marque (mal|el numero equivocado)|llame (por error|sin querer))\b/;
 const NLC4_WRONG_SUMMARY_RE_ = /\b(wrong (number|place)|mis ?dial\w*|called (by )?(mistake|error)|dialed (the |a )?wrong)\b/;
 const NLC4_VENDOR_SUMMARY_RE_ = /\b(vendors?|solicit\w*|telemarket\w*|(marketing|sales) (pitch|call|rep|offer)\w*|cold call\w*|invoices?|business (opportunity|listing)|directory listing|business owners? account|(from|with) (yelp|angi|thumbtack|homeadvisor|nextdoor|bbb|better business bureau))\b/;
+// Word caps (caller words): wrong number by the caller's own words, wrong number by the summary only, vendor or resident.
+const NLC4_CAP_WRONG_ = 40, NLC4_CAP_WRONG_SUMMARY_ = 25, NLC4_CAP_OTHER_ = 60;
 function nlc4Norm_(t) {
   return normalizeForMatch_(String(t || '').replace(/&#0*39;|&apos;|&rsquo;/g, "'")).replace(/[\u2019']/g, '');
 }
-// Pure: 'wrong_number' | 'vendor' | 'resident' | null. referral = a housing program / caseworker call (always a lead).
-function nonLeadCallerKindFromText_(callerText, summary, action, referral) {
+// Pure: { kind: 'wrong_number' | 'vendor' | 'resident' | null, rule } . Same rules and same order as the website file (mg_nlcr_classify).
+// WHEN IN DOUBT NOT TAGGED. referral = a housing program / caseworker call (always a lead). promisedCb = Leo promised the caller a call back (wrong number is then never tagged).
+function nonLeadCallerClassify_(callerText, summary, action, referral, promisedCb) {
+  const none = { kind: null, rule: '' };
   const sum = String(summary || '').trim();
   const m = /^([A-Z]+)\s*:/.exec(sum);
   const tag = m ? m[1] : '';
-  if (tag === 'PROSPECT' || tag === 'MAINTENANCE') return null;
+  if (tag === 'PROSPECT' || tag === 'MAINTENANCE') return none;
   const t = nlc4Norm_(callerText);
-  if (referral || NL_PROSPECT_VETO_RE_.test(t) || NLC4_EXTRA_VETO_RE_.test(t)) return null;
-  const words = t.split(/\s+/).filter(Boolean).length;
+  const tv = t.replace(NLC4_NEUTRAL_, ' ');   // "contact information", "billing details" are a business matter, not a prospect asking for information
+  if (referral || NLC4_REFERRER_RE_.test(t) || NL_PROSPECT_VETO_RE_.test(tv) || NLC4_EXTRA_VETO_RE_.test(tv) || NLC4_V_CORE_.test(tv) || NLC4_V_RENT_.test(tv)) return none;
   const s = nlc4Norm_(sum.replace(/^[A-Z]+\s*:\s*/, '')).slice(0, 300);
   const a = nlc4Norm_(action).slice(0, 200);
+  // R2: a WRONG NUMBER is never tagged when a call back was asked for: by the caller, by Leo's action or summary, or promised by Leo. "No callback needed" and Leo's stock
+  // "Call back to confirm this was resolved" do not count. (Vendor and resident calls keep their call back in the action text, so they are still tagged.)
+  const sa = (s + ' | ' + a).replace(NLC4_CALLBACK_NEG_, ' ').replace(NLC4_CB_BOILER_, ' ');
+  const cbAsked = !!promisedCb || /^\s*callback requested/i.test(String(action || '')) || NLC4_CALLBACK_.test(t.replace(NLC4_CALLBACK_NEG_, ' ')) || NLC4_CALLBACK_.test(sa);
+  const words = t.split(/\s+/).filter(Boolean).length;
   const plain = (tag === '' || tag === 'OTHER' || tag === 'MESSAGE');
-  if (!NLC4_WRONG_NEG_RE_.test(t) && words <= 80 && NLC4_WRONG_CALLER_RE_.test(t)) return 'wrong_number';
-  if (plain && NLC4_WRONG_SUMMARY_RE_.test(s)) return 'wrong_number';
-  if (tag === 'VENDOR') return 'vendor';
-  if (tag === 'RESIDENT') return 'resident';
-  if (plain && NLC4_VENDOR_SUMMARY_RE_.test(s + ' ' + a)) return 'vendor';
-  return null;
+  const sumOk = !NLC4_V_SUM_.test(s);
+  if (!cbAsked) {
+    if (!NLC4_WRONG_NEG_RE_.test(t) && words <= NLC4_CAP_WRONG_ && NLC4_WRONG_CALLER_RE_.test(t)) return { kind: 'wrong_number', rule: 'caller_words' };
+    // summary only: short calls, or a recording / voicemail / phone menu on the other end (the "caller" lines are then the machine's words)
+    const cap = NLC4_AUTOMATED_.test(t) ? NLC4_CAP_OTHER_ : NLC4_CAP_WRONG_SUMMARY_;
+    if (plain && words <= cap && sumOk && NLC4_WRONG_SUMMARY_RE_.test(s)) return { kind: 'wrong_number', rule: 'summary_wrong_number' };
+  }
+  if (words > NLC4_CAP_OTHER_ || !sumOk) return none;
+  if (tag === 'VENDOR') return { kind: 'vendor', rule: 'summary_tag_vendor' };
+  if (tag === 'RESIDENT') return { kind: 'resident', rule: 'summary_tag_resident' };
+  if (plain && NLC4_VENDOR_SUMMARY_RE_.test(s + ' ' + a)) return { kind: 'vendor', rule: 'summary_vendor_words' };
+  return none;
 }
-function nonLeadCallerKind_(conversation, summary, action) {
+function nonLeadCallerKindFromText_(callerText, summary, action, referral, promisedCb) {
+  return nonLeadCallerClassify_(callerText, summary, action, referral, promisedCb).kind;
+}
+function nonLeadCallerKind_(conversation, summary, action, promisedCb) {
   if (!NONLEAD_CALLERS_ON_) return null;
-  try { return nonLeadCallerKindFromText_(callerTurnsText_(conversation), summary, action, housingReferralCall_(conversation)); }
+  try { return nonLeadCallerClassify_(callerTurnsText_(conversation), summary, action, housingReferralCall_(conversation), promisedCb); }
   catch (e) { return null; }
 }
 
@@ -7862,9 +7891,10 @@ async function postLeadToDashboard(session) {
   let leadStatus = 'new';
   let nonLead = isMaintenanceCall(session.conversation, {}) ? null : classifyNonLeadCall_(session.conversation);
   // D-20261216-04 (always null unless LEO_NONLEAD_CALLERS=true): wrong number, vendor or resident by the caller's words and the call summary.
-  let callerKind = null;
+  let callerKind = null, callerRule = '';
   if (NONLEAD_CALLERS_ON_ && !nonLead && !isMaintenanceCall(session.conversation, {}) && !session.aiFallback && !(session.loopGuard && session.loopGuard.exit)) {
-    callerKind = nonLeadCallerKind_(session.conversation, ai_summary, ai_action_final);
+    const ck = nonLeadCallerKind_(session.conversation, ai_summary, ai_action_final, leoPromisedCb);
+    callerKind = ck ? ck.kind : null; callerRule = ck ? ck.rule : '';
     if (callerKind === 'resident') nonLead = { kind: 'resident', label: 'current resident' };
   }
   if (nonLead) {
@@ -7889,8 +7919,10 @@ async function postLeadToDashboard(session) {
   if (callerKind === 'wrong_number' && leadStatus === 'new') {
     leadStatus = SPAM_LEAD_STATUS;
     summary = 'NON-LEAD (wrong number, D-20261216-04). WRONG NUMBER. Not a sales lead. No lead texts.\n' + summary;
-    ai_action_final = 'NON-LEAD (wrong number): not a sales lead. No follow-up needed.';
-    console.log('Non-lead call tagged (D-20261216-04): wrong number');
+    // R2: the call's own action is kept (a call back request is never wiped; only a stale NON-LEAD or CALLBACK prefix is dropped). A call that asked for a call back is not tagged at all.
+    const restW = String(ai_action_final || '').replace(/^\s*(CALLBACK REQUESTED:|NON-LEAD[^:]*:)\s*/i, '');
+    ai_action_final = ('NON-LEAD (wrong number): not a sales lead. ' + restW).trim().substring(0, 240);
+    console.log('Non-lead call tagged (D-20261216-04): wrong number, rule ' + callerRule);
   }
   // D-20261201-02 E: vendor, sales and test calls are tagged (status vendor, or test), never left as a new lead.
   // 'vendor' and 'test' are existing statuses that every automatic lead text already skips.
@@ -7904,7 +7936,7 @@ async function postLeadToDashboard(session) {
       summary = 'NON-LEAD (' + bizCall.label + ', ' + (bizCall.tagId || 'D-20261201-02') + '). ' + tag + '. Not a sales lead. No lead texts.\n' + summary;
       const restB = String(ai_action_final || '').replace(/^\s*(CALLBACK REQUESTED:|NON-LEAD[^:]*:)\s*/i, '');
       ai_action_final = ('NON-LEAD (' + tag.toLowerCase() + '): not a sales lead. ' + (bizCall.kind === 'vendor' ? 'Pass the message to the office. ' : '') + restB).trim().substring(0, 240);
-      console.log('Non-lead call tagged (D-20261201-02 E): ' + bizCall.kind);
+      console.log('Non-lead call tagged (' + (bizCall.tagId || 'D-20261201-02') + (bizCall.tagId === 'D-20261216-04' ? ', rule ' + callerRule : ' E') + '): ' + bizCall.kind);
     }
   }
   // D-20261120-13: flag housing program or caseworker referrals for staff. Status stays 'new' (a lead).
