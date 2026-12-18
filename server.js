@@ -8834,9 +8834,19 @@ fastify.get('/health/ai', async (request, reply) => {
 });
 
 // TwiML endpoint — called when phone rings
+// D-20261218-03 (STAGED): collections callback forwarding. Off unless both env vars are set; any problem falls open to Leo.
+const collectionsCallback_ = require('./collections-callback.js');
+
 fastify.post('/voice', async (request, reply) => {
   const to = request.body?.To || '';
   const from = request.body?.From || '';
+  try {
+    const fwd = await collectionsCallback_.checkCollectionsCallback_(from);
+    if (fwd) {
+      const doneUrl = 'https://' + collectionsCallback_.publicHost_(request) + '/collections-forward-done';
+      return reply.type('text/xml').send(collectionsCallback_.buildForwardTwiml_(fwd, doneUrl));
+    }
+  } catch (e) { /* fail open to Leo */ }
   const property = PROPERTIES[to];
   const greeting = property ? property.greeting_en : 'Thank you for calling Matt Gab Management. How can I help you today?';
 
@@ -8846,6 +8856,16 @@ fastify.post('/voice', async (request, reply) => {
   const host = request.headers.host || 'mattgab-voice-production.up.railway.app';
 
   reply.type('text/xml').send(buildRelayTwiml_(host, greeting));
+});
+
+// D-20261218-03 (STAGED): result of a forwarded collections callback.
+fastify.post('/collections-forward-done', async (request, reply) => {
+  const to = request.body?.To || request.body?.Called || '';
+  const property = PROPERTIES[to];
+  const greeting = property ? property.greeting_en : 'Thank you for calling Matt Gab Management. How can I help you today?';
+  const host = request.headers.host || 'mattgab-voice-production.up.railway.app';
+  const status = (request.body && request.body.DialCallStatus) || '';
+  reply.type('text/xml').send(collectionsCallback_.buildForwardDoneTwiml_(status, buildRelayTwiml_(host, greeting)));
 });
 
 // WebSocket endpoint — handles the live conversation
