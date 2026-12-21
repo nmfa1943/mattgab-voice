@@ -131,7 +131,7 @@ const OFFICE_HOURS = {
 // ============================================================
 const OFFICE_HOLIDAYS = {
   rules: ['thanksgiving', 'christmas'],
-  shared: [],
+  shared: ['2027-01-01'],   // D-20261218-12: New Year's Day, Fri Jan 1 2027, closed at both properties (Jenea, Dec 18 2026: closed the 25th and the 1st only)
   nmf: [],
   windsong: []
 };
@@ -154,7 +154,8 @@ const OFFICE_HOLIDAYS_ENV_ = parseHolidayEnv_(process.env.LEO_OFFICE_HOLIDAYS);
 // (office-holidays.php MG_NMF_SATURDAY_CLOSED), so calls, chat, texts and the booking page agree. NMF only; WindSong is not affected.
 // To reopen a date: delete it from this list, or set the Railway variable LEO_NMF_SATURDAY_CLOSED (a comma list of real YYYY-MM-DD dates
 // replaces this list; the word none clears it; any malformed value keeps this full default list). No redeploy is needed for the variable, only a restart that Railway does on save.
-const NMF_SATURDAY_CLOSED_DEFAULT_ = ['2026-12-26', '2027-01-02'];
+// D-20261218-12 (Jenea, Dec 18 2026: closed the 25th and the 1st only): NMF Sat Dec 26 and Sat Jan 2 are OPEN, 9 AM to 12 PM. Default list is empty.
+const NMF_SATURDAY_CLOSED_DEFAULT_ = [];
 // R3 (round-2 review): FAIL CLOSED. The result is the default closed list unless the value is exactly the word none (any case, spaces
 // around it ignored) or a comma list in which EVERY item is a real calendar date YYYY-MM-DD. Anything else (space or semicolon
 // separators, banana, null, false, 0, an impossible date such as 2026-02-30, an empty item as in a trailing comma, none mixed with

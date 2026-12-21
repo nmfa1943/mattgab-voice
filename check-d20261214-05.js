@@ -117,13 +117,13 @@ test('default: Saturday before opening says it opens today at nine; Friday eveni
   assert.equal(st(phx(2026, 12, 21, 9, 0)).state, 'open');
 });
 
-test('default: Christmas Day (Fri Dec 25) is closed all day; NMF Sat Dec 26 is closed too (S1), so the next opening is Monday at nine', () => {
+test('default: Christmas Day (Fri Dec 25) is closed all day; NMF Sat Dec 26 is open (D-20261218-12), so the next opening is tomorrow at nine', () => {
   const a = load();
   const s = a.officeStatusNow_('nmf', phx(2026, 12, 25, 11, 0));
   assert.equal(s.state, 'holiday');
-  assert.equal(s.en, 'Today the office is closed all day for Christmas Day. It opens Monday at nine A M.');
-  // once Viola confirms Saturday Dec 26 is open, LEO_NMF_SATURDAY_CLOSED=2027-01-02 (or none) brings back "tomorrow"
-  assert.equal(load(undefined, '2027-01-02').officeStatusNow_('nmf', phx(2026, 12, 25, 11, 0)).en, 'Today the office is closed all day for Christmas Day. It opens tomorrow at nine A M.');
+  assert.equal(s.en, 'Today the office is closed all day for Christmas Day. It opens tomorrow at nine A M.');
+  // D-20261218-12: a Railway list can still close Dec 26 if Jenea ever decides that
+  assert.equal(load(undefined, '2026-12-26').officeStatusNow_('nmf', phx(2026, 12, 25, 11, 0)).en, 'Today the office is closed all day for Christmas Day. It opens Monday at nine A M.');
   // WindSong keeps its own Saturday
   assert.equal(a.officeStatusNow_('windsong', phx(2026, 12, 25, 11, 0)).en, 'Today the office is closed all day for Christmas Day. It opens tomorrow at ten A M.');
 });
@@ -179,31 +179,28 @@ test('the spoken hours never mention "by appointment only" for Saturday in the d
   assert.match(a.OFFICE_HOURS.nmf.en, /appointments available from five to six P M/);
 });
 
-// ---- S1 (Code detective review): NMF Sat Dec 26 2026 and Sat Jan 2 2027 are closed until Viola confirms ----
-test('S1 default: NMF is closed all day Sat Dec 26 and Sat Jan 2, WindSong is not, Dec 19 still open', () => {
+// ---- S1 (Code detective review): NMF Sat Dec 26 2026 and Sat Jan 2 2027 were closed until Viola confirmed ----
+// D-20261218-12 (Jenea, Dec 18 2026: closed the 25th and the 1st only): both Saturdays are OPEN by default, 9 AM to 12 PM.
+test('D-20261218-12 default: NMF is open Sat Dec 26 and Sat Jan 2 (9 AM to 12 PM), WindSong too, Dec 19 still open', () => {
   const a = load();
-  assert.deepEqual(a.NMF_SATURDAY_CLOSED_, ['2026-12-26', '2027-01-02']);
+  assert.deepEqual(a.NMF_SATURDAY_CLOSED_, []);
   for (const [y, mo, d] of [[2026, 12, 26], [2027, 1, 2]]) {
-    const st = a.officeStatusNow_('nmf', phx(y, mo, d, 10, 0));
-    assert.equal(st.state, 'holiday');
-    assert.equal(st.holiday, 'closure');
-    assert.match(st.en, /^Today the office is closed all day for a scheduled closure\./);
-    assert.match(st.en, /It opens Monday at nine A M\./);
-    assert.match(st.es, /un cierre programado/);
-    assert.notEqual(a.officeStatusNow_('nmf', phx(y, mo, d, 8, 0)).state, 'open');
-    assert.notEqual(a.officeStatusNow_('nmf', phx(y, mo, d, 11, 59)).state, 'open');
+    assert.equal(a.officeStatusNow_('nmf', phx(y, mo, d, 8, 0)).state, 'closed');
+    assert.equal(a.officeStatusNow_('nmf', phx(y, mo, d, 10, 0)).state, 'open');
+    assert.equal(a.officeStatusNow_('nmf', phx(y, mo, d, 11, 59)).state, 'open');
+    assert.equal(a.officeStatusNow_('nmf', phx(y, mo, d, 12, 0)).state, 'closed');
   }
   assert.equal(a.officeStatusNow_('windsong', phx(2026, 12, 26, 11, 0)).state, 'open');
   assert.equal(a.officeStatusNow_('windsong', phx(2027, 1, 2, 11, 0)).state, 'open');
   assert.equal(a.officeStatusNow_('nmf', SAT(10, 0)).state, 'open');
   assert.equal(a.officeStatusNow_('nmf', phx(2027, 1, 9, 10, 0)).state, 'open');
 });
-test('S1 neighbouring days are unaffected: Christmas stays Christmas, Mon Dec 28 and Fri Jan 1 are normal', () => {
+test('neighbouring days: Christmas stays Christmas, Mon Dec 28 is normal, Fri Jan 1 is closed (D-20261218-12) and opens Sat Jan 2', () => {
   const a = load();
   assert.equal(a.officeStatusNow_('nmf', phx(2026, 12, 25, 10, 0)).holiday, 'christmas');
   assert.equal(a.officeStatusNow_('nmf', phx(2026, 12, 28, 10, 0)).state, 'open');
-  assert.equal(a.officeStatusNow_('nmf', phx(2027, 1, 1, 10, 0)).state, 'open');
-  assert.match(a.officeStatusNow_('nmf', phx(2027, 1, 1, 18, 0)).en, /It opens Monday/);
+  assert.equal(a.officeStatusNow_('nmf', phx(2027, 1, 1, 10, 0)).state, 'holiday');
+  assert.match(a.officeStatusNow_('nmf', phx(2027, 1, 1, 18, 0)).en, /It opens tomorrow at nine A M\./);
   assert.match(a.officeStatusNow_('nmf', phx(2026, 12, 18, 18, 0)).en, /It opens tomorrow at nine A M\./);
 });
 test('S1 LEO_NMF_SATURDAY_CLOSED: none clears the list, a valid list replaces it, unset and blank use the default', () => {
@@ -216,13 +213,14 @@ test('S1 LEO_NMF_SATURDAY_CLOSED: none clears the list, a valid list replaces it
   assert.equal(one.officeStatusNow_('nmf', phx(2026, 12, 26, 10, 0)).state, 'open');
   assert.equal(one.officeStatusNow_('nmf', phx(2027, 1, 2, 10, 0)).state, 'holiday');
   assert.deepEqual(load(undefined, ' 2026-12-26 , 2027-01-09 ').NMF_SATURDAY_CLOSED_, ['2026-12-26', '2027-01-09']);
-  assert.deepEqual(load(undefined, '').NMF_SATURDAY_CLOSED_, ['2026-12-26', '2027-01-02']);
-  assert.deepEqual(load(undefined, '   ').NMF_SATURDAY_CLOSED_, ['2026-12-26', '2027-01-02']);
-  assert.deepEqual(load(undefined, undefined).NMF_SATURDAY_CLOSED_, ['2026-12-26', '2027-01-02']);
+  // D-20261218-12: the default list is empty
+  assert.deepEqual(load(undefined, '').NMF_SATURDAY_CLOSED_, []);
+  assert.deepEqual(load(undefined, '   ').NMF_SATURDAY_CLOSED_, []);
+  assert.deepEqual(load(undefined, undefined).NMF_SATURDAY_CLOSED_, []);
   assert.equal(load(undefined, '2027-01-02').warns.length, 0);
 });
-test('R3 LEO_NMF_SATURDAY_CLOSED fails closed: every malformed value keeps BOTH default dates closed, with a warning', () => {
-  const DEF = ['2026-12-26', '2027-01-02'];
+test('R3 LEO_NMF_SATURDAY_CLOSED malformed values fall back to the default list, with a warning (D-20261218-12: default is empty)', () => {
+  const DEF = [];
   const cases = ['2026-12-26 2027-01-02', '2026-12-26;2027-01-02', 'banana', 'null', 'false', '0', 'undefined', 'true', 'tomorrow',
     '2026-12-26,banana', '2026-12-26, tomorrow', 'none,2026-12-26', '2026-12-26,none', 'none,none', '2026-12-26,', ',2026-12-26', '2026-12-26,,2027-01-02',
     '2026-02-30', '2026-13-01', '2026-00-10', '2026-12-32', '2026-12-2', '26-12-26', '12/26/2026', '2026/12/26', '2026-12-26T10:00', 'nonee', 'none none'];
@@ -230,12 +228,12 @@ test('R3 LEO_NMF_SATURDAY_CLOSED fails closed: every malformed value keeps BOTH 
     const a = load(undefined, v);
     assert.deepEqual(a.NMF_SATURDAY_CLOSED_, DEF, 'value ' + JSON.stringify(v) + ' must keep the default list');
     assert.ok(a.warns.some(w => /LEO_NMF_SATURDAY_CLOSED/.test(w)), 'value ' + JSON.stringify(v) + ' must warn');
-    assert.equal(a.officeStatusNow_('nmf', phx(2026, 12, 26, 10, 0)).state, 'holiday', 'Dec 26 stays closed for ' + JSON.stringify(v));
-    assert.equal(a.officeStatusNow_('nmf', phx(2027, 1, 2, 10, 0)).state, 'holiday', 'Jan 2 stays closed for ' + JSON.stringify(v));
+    assert.equal(a.officeStatusNow_('nmf', phx(2026, 12, 26, 10, 0)).state, 'open', 'Dec 26 follows the default (open) for ' + JSON.stringify(v));
+    assert.equal(a.officeStatusNow_('nmf', phx(2027, 1, 2, 10, 0)).state, 'open', 'Jan 2 follows the default (open) for ' + JSON.stringify(v));
     assert.equal(a.officeStatusNow_('nmf', phx(2026, 12, 19, 10, 0)).state, 'open', 'Dec 19 stays open for ' + JSON.stringify(v));
   }
 });
-test('S1 appt rollback mode: closure dates still apply (a closed day is closed in either mode)', () => {
-  const a = load('appt');
+test('appt rollback mode: a Saturday closed by the Railway list is still closed in appt mode', () => {
+  const a = load('appt', '2026-12-26');
   assert.equal(a.officeStatusNow_('nmf', phx(2026, 12, 26, 10, 0)).state, 'holiday');
 });

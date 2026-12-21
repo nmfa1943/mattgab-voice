@@ -142,9 +142,9 @@ test('turn hints: holiday hint only on the holiday, with the open-question answe
 test('extending the list: config dates and LEO_OFFICE_HOLIDAYS (shared and per property; junk ignored)', () => {
   assert.equal(api.officeHolidayOn_('nmf', 2026, 12, 31), null);
   assert.equal(apiEnv.officeHolidayOn_('nmf', 2026, 12, 31).key, 'date');
-  assert.equal(apiEnv.officeStatusNow_(NMF, phx(2026, 12, 31, 10, 0)).en, 'Today the office is closed all day for the holiday. It opens tomorrow at nine A M.');
+  assert.equal(apiEnv.officeStatusNow_(NMF, phx(2026, 12, 31, 10, 0)).en, 'Today the office is closed all day for the holiday. It opens Monday at nine A M.');   // D-20261218-12: Jan 1 is closed now, and this file runs in appt mode where Saturday is not open, so next is Monday
   assert.equal(apiEnv.officeStatusNow_(WS, phx(2027, 1, 1, 11, 0)).state, 'holiday');
-  assert.equal(apiEnv.officeStatusNow_(NMF, phx(2027, 1, 1, 11, 0)).state, 'open');
+  assert.equal(apiEnv.officeStatusNow_(NMF, phx(2027, 1, 1, 11, 0)).state, 'holiday');   // D-20261218-12: Jan 1 2027 is a shared holiday now (was 'open')
   assert.equal(api.OFFICE_HOLIDAYS.rules.join(','), 'thanksgiving,christmas');
   assert.equal(api.officeHolidayOn_('windsong', 2027, 12, 25).key, 'christmas');   // every year
   assert.equal(api.officeHolidayOn_('nmf', 2027, 11, 25).key, 'thanksgiving');
