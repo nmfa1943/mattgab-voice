@@ -292,9 +292,10 @@ const PROPERTIES = {
     tour_link: 'https://mattgabmanagement.com/tour.php?property=nmf', // D-20261120-05: one booking page (old outside scheduler retired)
     apply_link: 'https://apexm.twa.rentmanager.com/ApplyNow?locations=2',
     units: `
-2 bedroom: ${TWO_BR_STATIC_LINE_}, with electric, water, sewer and trash included. 880 square feet, 2 bed, 1 and a half baths. Let me have the office confirm current availability for you.
+studio: one thousand dollars a month, 500 square feet, with electric, water, sewer and trash included. Call to confirm current availability.
+2 bedroom: one thousand, six hundred dollars a month, with electric, water, sewer and trash included. 880 square feet, 2 bed, 1 and a half baths. Let me have the office confirm current availability for you.
 1 bedroom: one thousand three hundred dollars a month on a twelve-month lease, with electric, water, sewer and trash included. Let me have the office confirm current availability for you.
-3 bedroom: eighteen hundred a month, with electric, water, sewer and trash included. Let me have the office confirm current availability for you.`,
+3 bedroom: one thousand, nine hundred dollars a month, with electric, water, sewer and trash included. Let me have the office confirm current availability for you.`,
     greeting_en: "Thank you for calling North Mountain Foothills Apartments. This is the AI assistant for Matt Gab Management. Para español, diga hola. How can I help you today?",
     greeting_es: "Gracias por llamar a North Mountain Foothills Apartments. Soy el asistente de IA de Matt Gab Management. ¿Cómo puedo ayudarle hoy?"
   },
@@ -363,7 +364,7 @@ const DEFAULT_CONTENT = {
   properties: {
     nmfa: {
       // hours_en / hours_es bound from OFFICE_HOURS below
-      units_note: 'NOTE: North Mountain Foothills has 1-bedroom, 2-bedroom, and 3-bedroom units (studios exist but are not available). Availability is confirmed by the office. The 1-bedroom AND the 3-bedroom are 12-MONTH ONLY, at one flat rate with no 6-month option. The 2-bedroom has a 12-month rate and a 6-month rate.',
+      units_note: 'NOTE: North Mountain Foothills has studio, 1-bedroom, 2-bedroom, and 3-bedroom units. The studio is one thousand dollars a month; call to confirm current availability. Availability is confirmed by the office. The 1-bedroom is 12-MONTH ONLY, at one flat rate with no 6-month option. The 2-bedroom and the 3-bedroom have one flat rate each, with no lease term stated.',
       unit_types: {
         '1br': {
           status: 'available', quotable: true,
@@ -373,15 +374,20 @@ const DEFAULT_CONTENT = {
         '2br': {
           status: 'available', quotable: true,
           sqft_line: '880 square feet, 2 bed, 1 and a half baths',
-          utils_spoken: 'one thousand, two hundred ninety five dollars', utils_num: 1295,
-          std12_utils_spoken: 'one thousand, five hundred dollars', std12_utils_num: 1500
+          utils_spoken: 'one thousand, six hundred dollars', utils_num: 1600,
+          std12_utils_spoken: 'one thousand, six hundred dollars', std12_utils_num: 1600
         },
         '3br': {
           status: 'available', quotable: true,
-          utils_spoken: 'one thousand, eight hundred dollars', utils_num: 1800,
-          std12_utils_spoken: 'one thousand, eight hundred dollars', std12_utils_num: 1800
+          utils_spoken: 'one thousand, nine hundred dollars', utils_num: 1900,
+          std12_utils_spoken: 'one thousand, nine hundred dollars', std12_utils_num: 1900
         },
-        'studio': { status: 'not_available', quotable: false }
+        // D-20261228-03: NMFA studio is $1,000. It stays not quotable (availability is confirmed by the office).
+        'studio': {
+          status: 'not_available', quotable: false,
+          utils_spoken: 'one thousand dollars', utils_num: 1000,
+          std12_utils_spoken: 'one thousand dollars', std12_utils_num: 1000
+        }
       }
     },
     windsong: {
@@ -2835,9 +2841,22 @@ function twoTermPriceTextEs_(ut) {
 // twoTermPriceText_ itself is unchanged (it still returns "<price> a month" for
 // single-term units) so existing helper tests keep their contract. Prompt and
 // units-block call sites use this wrapper.
-function priceWithTermText_(ut, fb) {
+// D-20261228-03: a North Mountain Foothills unit whose listed rent is the January 1, 2027
+// 2-bedroom $1,600 or 3-bedroom $1,900 states no lease term (PRICING.md: lease "not stated").
+// Keyed on the property as well as the price, so WindSong wording never changes.
+function nmfaNoTermUnit_(ut) {
+  if (!ut || typeof DEFAULT_CONTENT === 'undefined') return false;
+  const nm = DEFAULT_CONTENT.properties && DEFAULT_CONTENT.properties.nmfa && DEFAULT_CONTENT.properties.nmfa.unit_types;
+  if (!nm) return false;
+  const n = ut.std12_utils_num || ut.utils_num;
+  if (n !== 1600 && n !== 1900) return false;
+  return ['2br', '3br'].some(t => nm[t] && (ut === nm[t] ||
+    ((nm[t].std12_utils_num || nm[t].utils_num) === n && ut.std12_utils_spoken === nm[t].std12_utils_spoken)));
+}
+function priceWithTermText_(ut, fb, key) {
   const body = twoTermPriceText_(ut, fb);
   if (sixMonthOption_(ut)) return body;
+  if (key === 'nmfa' && nmfaNoTermUnit_(ut)) return body;
   return body + ' on a twelve-month lease only';
 }
 
@@ -3872,6 +3891,14 @@ function unitPromptKind_(u, t, avail, usingFallback) {
 
 // Render the property's UNITS summary block from the content record. This is
 // the text that fills ${property.units} in the system prompt.
+// D-20261228-03: the NMFA studio price to state, or '' when the store has no $1,000 studio price
+// (an older store still carries the retired $995 studio figure, which is never quoted).
+function nmfaStudioSpoken_(studio) {
+  if (!studio) return '';
+  const n = studio.std12_utils_num || studio.utils_num;
+  if (n !== 1000) return '';
+  return studio.std12_utils_spoken || studio.utils_spoken || '';
+}
 function renderUnitsBlock(key, content) {
   const p = content.properties[key];
   // All-in spoken price per unit, read from content; fall back to the historical
@@ -3879,7 +3906,7 @@ function renderUnitsBlock(key, content) {
   // Pass 5/6: the lead price follows TWO_BR_LEAD_TERM (default 12: the TWELVE-MONTH
   // price, std12_utils_*). Pass 8: a unit with two lease terms lists BOTH in the same line.
   const sp = (u, fb) => leadPriceSpoken_(p.unit_types[u], fb);
-  const oneBR = sp('1br', 'one thousand three hundred dollars'), twoBR = sp('2br', 'one thousand, five hundred dollars'), threeBR = sp('3br', 'eighteen hundred');
+  const oneBR = sp('1br', 'one thousand three hundred dollars'), twoBR = sp('2br', key === 'nmfa' ? 'one thousand, six hundred dollars' : 'one thousand, five hundred dollars'), threeBR = sp('3br', key === 'nmfa' ? 'one thousand, nine hundred dollars' : 'eighteen hundred');
   // AVAILABILITY IS NOW DRIVEN BY THE STORE (2026-09-02). Both return statements
   // here used to hardcode "AVAILABLE NOW" per unit type, which is why marking a
   // type unavailable in content.json changed its price everywhere and its
@@ -3894,9 +3921,14 @@ function renderUnitsBlock(key, content) {
   const sq = (t) => (p.unit_types[t] && p.unit_types[t].sqft_line) ? ' ' + p.unit_types[t].sqft_line + '.' : '';
   const usingFallback = isUsingFallbackContent(content);
   const OFFICE_CONFIRM_EN = 'Let me have the office confirm current availability for you.';
+  // D-20261228-03: NMFA studio line, same wording as the studio waitlist hint (price, then call to confirm availability).
+  const studioSpoken = key === 'nmfa' ? nmfaStudioSpoken_(p.unit_types.studio) : '';
+  const studioLine = studioSpoken
+    ? '\nstudio: ' + studioSpoken + ' a month, 500 square feet, with electric, water, sewer and trash included. Call to confirm current availability. Do not say the studio is available. If the office has not confirmed that a studio is open, offer the waiting list or to connect the caller with the office.'
+    : '';
   return '\n' + order.filter(t => p.unit_types[t]).map(t => {
     const kind = unitPromptKind_(p.unit_types[t], t, avail, usingFallback);
-    const priced = label[t] + ': ' + priceWithTermText_(p.unit_types[t], price[t]);
+    const priced = label[t] + ': ' + priceWithTermText_(p.unit_types[t], price[t], key);
     if (kind === 'available') {
       return priced + ', with electric, water, sewer and trash included.' + sq(t) + ' AVAILABLE NOW.';
     }
@@ -3907,7 +3939,7 @@ function renderUnitsBlock(key, content) {
       return priced + ', with electric, water, sewer and trash included.' + sq(t) + ' ' + OFFICE_CONFIRM_EN;
     }
     return priced + ', with electric, water, sewer and trash included. NOT available right now, coming available soon.';
-  }).join('\n');
+  }).join('\n') + studioLine;
 }
 
 // ============================================================
@@ -4052,7 +4084,7 @@ function buildSystemPrompt(property, content) {
   const WS1 = CC.properties.windsong.unit_types['1br'] || {};
   // Pass 5/6: the price the agent leads with follows TWO_BR_LEAD_TERM (default 12 = twelve-month).
   const spk = (u, fb) => leadPriceSpoken_(u, fb);
-  const nm1p = spk(NM1, 'one thousand three hundred dollars'), nm2p = spk(NM2, 'one thousand, five hundred dollars'), nm3p = spk(NM3, 'eighteen hundred');
+  const nm1p = spk(NM1, 'one thousand three hundred dollars'), nm2p = spk(NM2, 'one thousand, six hundred dollars'), nm3p = spk(NM3, 'one thousand, nine hundred dollars');
   const ws1p = spk(WS1, 'one thousand three hundred dollars'), ws2p = spk(WS2, 'one thousand, five hundred dollars'), ws3p = spk(WS3, 'eighteen hundred');
   const OBS  = CC.obsolete_figures || [];
   const OBSX = CC.obsolete_figures_pronunciation_extra || [];
@@ -4093,7 +4125,7 @@ function buildSystemPrompt(property, content) {
     const OFFICE_CONFIRM_ES = 'Permítame pedirle a la oficina que le confirme la disponibilidad actual.';
     const unitLines = ['1br', '2br', '3br'].filter(t => PUT[t]).map(t => {
       const kind = unitPromptKind_(PUT[t], t, AVAIL, usingFallbackContent);
-      const priced = '"' + priceWithTermText_(PUT[t], UNIT_PRICE[t]) + ', with electric, water, sewer and trash included."';
+      const priced = '"' + priceWithTermText_(PUT[t], UNIT_PRICE[t], property.key) + ', with electric, water, sewer and trash included."';
       if (kind === 'available') {
         return '- ' + UNIT_LABEL[t] + ': ' + priced + ' AVAILABLE NOW - offer it for a tour.';
       }
@@ -4106,8 +4138,12 @@ function buildSystemPrompt(property, content) {
         return '- ' + UNIT_LABEL[t] + ': ' + priced + ' Do not state availability as a fact. If asked whether it is available, say: "' + OFFICE_CONFIRM_EN + '" / "' + OFFICE_CONFIRM_ES + '" You may mention this price as a figure the office will confirm.';
       }
       return '- ' + UNIT_LABEL[t] + ': NOT available right now. Do not quote a price. Offer to connect the caller with our office or add them to the waiting list.';
-    }).join('\n');
-    const twelveMonthOnlyRule = '\n- The 1-bedroom and the 3-bedroom are twelve-month leases only, at both properties. Say "twelve months only" whenever you give their price. Do not offer a six-month option for them.';
+    }).join('\n') + ((property.key === 'nmfa' && nmfaStudioSpoken_(PUT.studio))
+      ? '\n- studio: "' + nmfaStudioSpoken_(PUT.studio) + ' a month, with electric, water, sewer and trash included." 500 square feet. Call to confirm current availability. Do not say the studio is available. If the office has not confirmed that a studio is open, offer the waiting list or to connect the caller with the office.'
+      : '');
+    // D-20261228-03 (CD-46 N6): the old rule said the 3-bedroom is twelve-month only at both properties,
+    // which conflicts with the NMFA 3-bedroom $1,900 (no lease term stated). Now split by property.
+    const twelveMonthOnlyRule = '\n- Lease terms by property: at North Mountain Foothills, the 1-bedroom is a twelve-month lease; say \"twelve-month lease\" when you give the North Mountain Foothills 1-bedroom price. Do not state a lease term for the North Mountain Foothills 2-bedroom, 3-bedroom or studio, and do not say they are twelve months only. At WindSong, the 1-bedroom and the 3-bedroom are twelve-month leases only; say \"twelve months only\" whenever you give a WindSong 1-bedroom or 3-bedroom price. Do not offer a six-month option for the North Mountain Foothills 1-bedroom or for the WindSong 1-bedroom or 3-bedroom.'
     const offerableList = usingFallbackContent
       ? 'none until the office confirms current availability (for a Windsong one-bedroom or three-bedroom, offer the waiting list or to connect the caller with the office; do not offer a tour as if it were available now)'
       : (AVAIL.filter(t => UNIT_LABEL[t]).map(t => UNIT_LABEL[t] + 's').join(' and ') || 'nothing right now');
@@ -4161,6 +4197,9 @@ function buildSystemPrompt(property, content) {
       ).join(', ') + '.' +
       (promoUnits.length
         ? ' Two-term units, BOTH figures are valid and are always given together: ' + promoUnits.map(t => t.charAt(0) + '-bedroom "' + twoTermPriceText_(PUT[t], UNIT_PRICE[t]) + '"').join(', ') + '.'
+        : '') +
+      ((property.key === 'nmfa' && nmfaStudioSpoken_(PUT.studio))
+        ? ' "' + nmfaStudioSpoken_(PUT.studio) + '" (studio, with electric, water, sewer and trash included; call to confirm current availability).'
         : '');
     // ── The OTHER property (D-20261112-22) ─────────────────────────────────
     // The 10:22 AM test call on the NMFA line: asked about Windsong, the agent said Windsong "does have one bedroom and
@@ -4181,7 +4220,7 @@ function buildSystemPrompt(property, content) {
         : Object.keys(OPT).filter(t => OPT[t] && OPT[t].quotable && OPT[t].status === 'available');
       const oLines = ['1br', '2br', '3br'].filter(t => OPT[t]).map(t => {
         const u = OPT[t];
-        const priceWords = priceWithTermText_(u, '');
+        const priceWords = priceWithTermText_(u, '', OTHER_KEY);
         const kind = unitPromptKind_(u, t, OAVAIL, usingFallbackContent);
         if (kind === 'available') {
           return '- ' + OTHER_NAME + ' ' + UNIT_LABEL[t] + ': AVAILABLE NOW. "' + priceWords + ', with electric, water, sewer and trash included."';
@@ -4206,7 +4245,7 @@ function buildSystemPrompt(property, content) {
         ? '- Availability at ' + OTHER_NAME + ' is separate from this line. NEVER assume ' + OTHER_NAME + ' has a unit available because this line does, and never claim a ' + OTHER_NAME + ' unit is currently available. For a coming-soon unit, give the price, then the coming-soon line. For other units, quote the price and ask the office to confirm availability.\n'
         : '- Availability at ' + OTHER_NAME + ' is separate from this line. NEVER assume ' + OTHER_NAME + ' has a unit available because this line does, and NEVER say a ' + OTHER_NAME + ' unit is available unless it is listed AVAILABLE NOW above. Say "not available right now" for the others, never "available".\n') +
         '- For a ' + OTHER_NAME + ' unit listed NOT AVAILABLE with a price: give the price, then the coming-soon line exactly as written above. Do not offer a tour or an application for it.\n' +
-        '- The 1-bedroom and the 3-bedroom are twelve-month leases only, at both properties. Say "twelve months only" whenever you give their price. Do not offer a six-month option for them.\n' +
+        '- Lease terms by property: at North Mountain Foothills, the 1-bedroom is a twelve-month lease; say \"twelve-month lease\" when you give the North Mountain Foothills 1-bedroom price. Do not state a lease term for the North Mountain Foothills 2-bedroom, 3-bedroom or studio, and do not say they are twelve months only. At WindSong, the 1-bedroom and the 3-bedroom are twelve-month leases only; say \"twelve months only\" whenever you give a WindSong 1-bedroom or 3-bedroom price. Do not offer a six-month option for the North Mountain Foothills 1-bedroom or for the WindSong 1-bedroom or 3-bedroom.\n' +
         '- For a tour or an application at ' + OTHER_NAME + ', offer to connect the caller with our office. Never read the other property\'s facts as if they were this line\'s.\n';
     }
 
@@ -4279,8 +4318,8 @@ REPAIRS — WHO PAYS (ASKED BY A PROSPECT, NOT ONLY A RESIDENT):
 - Never quote a repair cost, a maintenance fee, or a deductible. We do not have those numbers on this line.
 
 CRITICAL — UNIT MIX & AVAILABILITY HARD RULE (NEVER VIOLATE):
-- This line is ${property.key === 'nmfa' ? 'North Mountain Foothills (NMFA)' : 'Windsong'}. It has 1-bedroom, 2-bedroom, and 3-bedroom units. ${availSentence}
-- Offer a tour or application ONLY for: ${offerableList}. If the caller asks about any other unit type, tell them it is not available right now, warmly offer one of the available types with its monthly price, and if they stay set on the type we do not have, offer the waiting list.
+- This line is ${property.key === 'nmfa' ? 'North Mountain Foothills (NMFA)' : 'Windsong'}. It has ${property.key === 'nmfa' ? 'studio, ' : ''}1-bedroom, 2-bedroom, and 3-bedroom units. ${availSentence}
+- Offer a tour or application ONLY for: ${offerableList}. ${property.key === 'nmfa' ? 'If the caller asks about a studio, give the studio price of one thousand dollars a month, with electric, water, sewer and trash included, and say: "Call to confirm current availability." Do not say the studio is available, and do not offer a studio tour or application unless the office has confirmed a studio is open. If a studio is not confirmed open, offer the waiting list or to connect the caller with the office. ' : ''}If the caller asks about any other unit type, tell them it is not available right now, warmly offer one of the available types with its monthly price, and if they stay set on the type we do not have, offer the waiting list.
 ${neverOfferTypeRule}
 - TOUR LINK GATE: only send a tour link for a bedroom count the caller asked for, or explicitly agreed to BY BEDROOM COUNT. A vague "okay" or "sure" right after you pivoted them to a different unit type is NOT agreement to that unit type. Confirm first: "Just so I book the right one, the three-bedroom is what I would be showing you. Does that work?" If they do not clearly say yes to that bedroom count, do NOT send the link.
 - If the caller named a bedroom count and the only AVAILABLE unit is two or more bedroom counts away from it (for example they want a one-bedroom and only a three-bedroom is open), LEAD with the waiting list. Mention the available unit once, with its price, and do not push the tour.
@@ -5606,6 +5645,18 @@ function availabilityWaitlistHint_(conversation, opts) {
   }
   if (kind === 'confirm_office') {
     return head + 'The live list could not be loaded, so do not say it is available: never say "we have" it, "it is available", "tenemos" or "disponible(s)" about it. Say: "Let me have the office confirm current availability for you." / "Permítame pedirle a la oficina que le confirme la disponibilidad actual." Then offer the waiting list so the team reaches out: "' + (es ? WL_OFFER_ES_ : WL_OFFER_EN_) + '"' + noPromo + lang;
+  }
+  // D-20261228-03 (CD-46 N7): the NMFA studio is $1,000 a month. The store still marks it not
+  // quotable, so the old hint said "not available" and "do not quote a price", which contradicted
+  // the studio line in the UNITS list. Now: give the price, call to confirm availability, waitlist if not confirmed open.
+  if (key === 'nmfa' && type === 'studio' && kind !== 'available') {
+    const stu = (((opts.content || (typeof CONTENT_CACHE !== 'undefined' ? CONTENT_CACHE : null)) || {}).properties || {}).nmfa;
+    const su = stu && stu.unit_types && stu.unit_types.studio;
+    const sp = nmfaStudioSpoken_(su) || 'one thousand dollars';
+    if (es) {
+      return head + 'El estudio en North Mountain Foothills cuesta ' + sp.replace('one thousand dollars', 'mil dólares') + ' al mes, con luz, agua, drenaje y basura incluidos, 500 pies cuadrados. No diga que el estudio está disponible. Diga el precio y luego: "Llame para confirmar la disponibilidad actual." Si la oficina no confirma que hay un estudio abierto, ofrezca la lista de espera en este mismo turno: "' + WL_OFFER_ES_ + '" Nunca prometa una fecha.' + noPromo + lang;
+    }
+    return head + 'The North Mountain Foothills studio is ' + sp + ' a month, with electric, water, sewer and trash included, 500 square feet. Do not say the studio is available. Say the price, then: "Call to confirm current availability." If the office has not confirmed that a studio is open, offer the waiting list on this same turn: "' + WL_OFFER_EN_ + '" Never promise a date.' + noPromo + lang;
   }
   const others = availableTypesNow_(key, opts.content).filter(t => t !== type);
   const otherEn = others.length ? ' You may mention, in one short sentence, that the ' + others.map(t => WL_LABEL_EN_[t]).join(' and the ') + ' is available now.' : '';
