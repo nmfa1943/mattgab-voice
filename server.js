@@ -1910,7 +1910,7 @@ function officeTurnHints_(conversation, opts) {
     const nowMs_ = (opts.nowMs != null) ? opts.nowMs : Date.now();
     out += officeLineAlreadyGiven_(conversation || [])
       ? '\n\nTHIS TURN ONLY (D-20261207-02): the caller asked for ' + STAFF_EXT1_TABLE_[staffAsk_.staff].name + ' by name AGAIN. Say exactly: "' + staffSecondAskLine_(fakeSession, !!opts.isSpanish, nowMs_, staffAsk_.staff) + '"'
-      : '\n\nTHIS TURN ONLY (D-20261207-02): the caller asked for ' + STAFF_EXT1_TABLE_[staffAsk_.staff].name + ' by name. Do NOT ask for their name before giving the answer. Say exactly: "' + staffHandoffLine_(fakeSession, !!opts.isSpanish, nowMs_, staffAsk_.staff) + '"';
+      : '\n\nTHIS TURN ONLY (D-20261207-02): the caller asked for ' + STAFF_EXT1_TABLE_[staffAsk_.staff].name + ' by name. ' + (D04_ON_ ? 'Take the message FIRST (name, callback number, brief message). ' : 'Do NOT ask for their name before giving the answer. ') + 'Say exactly: "' + staffHandoffLine_(fakeSession, !!opts.isSpanish, nowMs_, staffAsk_.staff) + '"';
   } else if (officeRequestIntent_(lastUser, intentOpts_) && officeLineAlreadyGiven_(conversation || [])) {
     out += humanExtLine_(fakeSession, !!opts.isSpanish, opts.nowMs)   // D-20261201-02 D
       ? '\n\nTHIS TURN ONLY (D-20261201-02 D): the caller asked for a person AGAIN and the office is open. Give the office number with the extension again, then offer the message. Do NOT read the weekly hours. Say: "' + officeSecondAskLine_(fakeSession, !!opts.isSpanish, opts.nowMs) + '"'
@@ -2682,6 +2682,28 @@ function buildTurnSystemHints(conversation, opts) {
   let suffix = '';
   suffix += lockoutAfterHoursHint_(conversation, opts);   // D-20261127-01 (b)
   suffix += officeTurnHints_(conversation, opts);
+  if (D04_ON_) {   // D-20261224-04 turn hints (income restriction, no heat, extension ask)
+    try {
+      const d04Recent = recentUserTurns_(conversation, 3);
+      const d04Last = recentUserTurns_(conversation, 1).join(' ');
+      const d04Es = !!opts.isSpanish;
+      if (d04IncomeQuestion_(d04Last)) {
+        suffix += '\n\nTHIS TURN ONLY (D-20261224-04): the caller asked about income restrictions. Answer with exactly: "' + (d04Es ? D04_INCOME_ES_ : D04_INCOME_EN_) + '" Then continue helping with anything else they asked.';
+      }
+      if (d04NoHeatCall_(conversation)) {
+        const d04Unit = d04UnitCaptured_(conversation);
+        let d04Name = '';
+        try { d04Name = extractCallerName({ conversation: conversation }) || ''; } catch (e) { d04Name = ''; }
+        suffix += '\n\nTHIS TURN ONLY (D-20261224-04): this is a NO HEAT call, which is urgent. Give the Maintenance line at six oh two, nine nine seven, two nine two eight, extension three. Then, before the call ends, ' +
+          (!d04Unit ? 'ask for the unit number' : (!d04Name ? "ask for the caller's name" : 'confirm the number they are calling from is the best callback number')) +
+          ', one question per turn, and say you are marking it urgent for the maintenance team. Do not say goodbye until you have asked for the unit number and the name. Never skip the Maintenance line.' +
+          (d04Es ? ' In Spanish use formal usted: "Lo marco como urgente y lo paso al equipo de mantenimiento de inmediato."' : '');
+      }
+      if (d04ExtAsk_(d04Last)) {
+        suffix += '\n\nTHIS TURN ONLY (D-20261224-04): the caller asked for a specific extension. Take the message FIRST: ask for their name, the best callback number, and a brief message, one question per turn. Do not end the call without asking for the message. Say: "' + d04ExtMessageLine_(d04Es) + '"';
+      }
+    } catch (e) { console.error('D-20261224-04 hint skipped:', e && e.message); }
+  }
   suffix += nonLeadHint_(conversation, opts);
   suffix += residentCueHint_(conversation, opts);              // D-20261208-13 (off unless LEO_RESIDENT_CUES=true)
   suffix += immigrationNotResidentHint_(conversation, opts);   // D-20261214-01 (off unless LEO_IMMIGRATION_NOT_RESIDENT=true)
@@ -3896,6 +3918,62 @@ const sessions = new Map();
 // ============================================================
 // SYSTEM PROMPT BUILDER (aligned with chat widget voice and rules)
 // ============================================================
+// ---------- D-20261224-04 (STAGED, not deployed): four Leo updates ----------
+// 1. Income restriction question: say NMF and WindSong are not income restricted, standard income requirements apply,
+//    and we are willing to accept applicants who receive rental assistance (EN + ES).
+// 2. No-heat calls: give the Maintenance line, then capture the unit number and caller name before the call ends; the lead
+//    is marked URGENT NO HEAT.
+// 4. Asking for a specific person or extension (Yanelia, Viola, Brian, Angel, "extension 105"): take the message first
+//    (name, callback number, brief message), then give the extension while the office is open.
+// Off unless the Railway variable LEO_D20261224_04 is exactly true. With it off, behavior is the same as before.
+const D04_ON_ = D0102_ON_('LEO_D20261224_04');
+const D04_INCOME_Q_RE_ = /\b(income[- ]?(restricted|restrictions?|based|limits?)|restricted income|low[- ]income (housing|apartments?|units?)|affordable housing|tax[- ]credit|lihtc|section 42|restriccion(es)? de ingresos|ingresos restringidos|restringid[oa]s? por ingresos|basad[oa]s? en (los )?ingresos|vivienda(s)? (asequibles?|de bajos ingresos|subsidiad[oa]s?)|apartamentos? (de bajos ingresos|subsidiados)|credito fiscal)\b/;
+const D04_INCOME_EN_ = 'North Mountain Foothills and WindSong are not income restricted. Standard income requirements apply, and we are willing to accept applicants who receive rental assistance.';
+const D04_INCOME_ES_ = 'North Mountain Foothills y WindSong no tienen restricción de ingresos. Se aplican los requisitos de ingresos estándar, y con gusto aceptamos a solicitantes que reciben asistencia de renta.';
+function d04IncomeQuestion_(text) {
+  if (!D04_ON_) return false;
+  try { return D04_INCOME_Q_RE_.test(normalizeForMatch_(text).replace(/[’']/g, '')); } catch (e) { return false; }
+}
+const D04_NO_HEAT_RE_ = /\b(no heat|no heating|without heat|heat (is |was )?(out|off|not working|not turning on|not coming on|does not work|doesnt work|wont turn on|wont come on|stopped working|broken)|heater (is |was )?(out|off|not working|not turning on|not coming on|does not work|doesnt work|wont turn on|wont come on|stopped working|broken|not heating)|furnace (is |was )?(out|not working|broken|not turning on)|sin calefaccion|no hay calefaccion|no tengo calefaccion|sin calenton|calefaccion (no funciona|descompuesta|no sirve)|calenton (no funciona|descompuesto|no sirve))\b/;
+function d04NoHeatCall_(conversation) {
+  if (!D04_ON_) return false;
+  try {
+    const t = normalizeForMatch_(callerTurnsText_(conversation)).replace(/[’']/g, '');
+    return D04_NO_HEAT_RE_.test(t);
+  } catch (e) { return false; }
+}
+function d04UnitCaptured_(conversation) {
+  try {
+    const t = normalizeForMatch_(callerTurnsText_(conversation)).replace(/[’'#]/g, '');
+    if (/\b(unit|apt|apartment|apartamento|unidad|apto)\s*(number|numero|no)?\s*[a-z]?\s*\d{1,4}\s*[a-z]?\b/.test(t)) return true;
+    if (/\b\d{1,4}\s*[a-z]?\s*(unit|apartment)\b/.test(t)) return true;
+    if (/\b(unit|apartment|apartamento|unidad)\s+(number\s+)?((zero|oh|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\s*){1,4}\b/.test(t)) return true;
+    return false;
+  } catch (e) { return false; }
+}
+const D04_EXT_ASK_RE_ = /\b(extension|ext|extencion)\s+((1\s*0\s*5)|(one|1)\s+(oh|zero|o)\s+(five|5)|(uno)\s+(cero|zero)\s+(cinco))\b/;
+function d04ExtAsk_(text) {
+  if (!D04_ON_) return false;
+  try { return D04_EXT_ASK_RE_.test(normalizeLoopText_(text)); } catch (e) { return false; }
+}
+function d04ExtMessageLine_(isSpanish) {
+  return isSpanish
+    ? 'Con gusto le tomo un mensaje para el equipo. ¿Me puede dar su nombre, el mejor número para devolverle la llamada y un mensaje breve?'
+    : "Of course. I'll take a message for the team. Can I get your name, the best callback number, and a brief message?";
+}
+function d04SpecificPersonAsked_(conversation) {
+  try {
+    for (const line of (conversation || []).filter(m => m && m.role === 'user').map(m => String(m.content || ''))) {
+      if (d04ExtAsk_(line)) return 'the team (extension asked)';
+      if (STAFF_EXT1_ON_) {
+        const hit = officeRequestIntent_(line, {});
+        if (hit && hit.staff && STAFF_EXT1_TABLE_[hit.staff]) return STAFF_EXT1_TABLE_[hit.staff].name;
+      }
+    }
+  } catch (e) {}
+  return '';
+}
+
 function buildSystemPrompt(property, content) {
   // ── FAIR HOUSING ──────────────────────────────────────────────────────────
   // Added 2026-10-12 (D-20261012-01). Until today this prompt contained NO
@@ -4264,7 +4342,7 @@ SECTION 8 AND HOME INC:
 - If a caller describes financial hardship (phrases like "make ends meet", "tight budget", "low income", "fixed income", "can barely afford", "struggling", "Section 8", "voucher", "rental assistance"), respond warmly and proactively mention that we accept Section 8 and HOME Inc. Say something like: "Something worth knowing is that we accept Section 8 vouchers and HOME Inc., which can make a real difference."
 - Do not immediately pitch units or prices after a hardship mention. Keep the conversation open.
 - A caller saying they are a single parent is NOT a hardship signal and must not change your reply. Be warm, say nothing about their family, and answer what they asked. If they separately say money is tight, the financial phrases above already cover it.
-
+${D04_ON_ ? `INCOME RESTRICTION QUESTION (D-20261224-04): if a caller asks whether we are income restricted, income based, low-income or affordable housing, answer with this wording, then continue helping with what they asked:\n- English: "${D04_INCOME_EN_}"\n- Spanish (formal usted): "${D04_INCOME_ES_}"\nNever say we are income restricted. Never say an applicant is approved or denied.\n` : ''}
 ============================================================
 CONVERSATION PRINCIPLES
 ============================================================
@@ -4324,7 +4402,7 @@ MAINTENANCE
 Guide first, escalate only if unresolved.
 
 EMERGENCY (gas, flooding, fire, no heat, no AC in extreme heat, or similar immediate danger): "Please call our Maintenance line at six oh two, nine nine seven, two nine two eight, extension three, immediately. Maintenance emergencies go to the Maintenance line, not to me." Use this emergency script ONLY for those true emergencies. In Spanish, use formal usted: "${MAINT_EMERGENCY_ES}"
-AFTER-HOURS LOCKOUT (D-20261127-01): when the office is closed, a resident who is locked out, has no keys, or is a new move-in who did not get keys is also an EMERGENCY. Give the Maintenance line at six oh two, nine nine seven, two nine two eight, extension three, not the office extension one. During office hours, handle it as a normal office request.
+${D04_ON_ ? `NO HEAT (D-20261224-04): when a resident says they have no heat or the heater is not working, first give the Maintenance line exactly as in the emergency script. Then, BEFORE the call ends, capture the unit number and the caller's name (one question per turn: first the unit number if you do not have it, then the name if you do not have it), and confirm that the number they are calling from is the best callback number. Say you are marking it urgent and passing it to the maintenance team right away. Do not end the call or say goodbye until you have asked for the unit number and the name. If the caller will not give them, thank them and close politely. English: "I am marking this urgent and passing it to the maintenance team right away. What is your unit number?" Spanish (formal usted): "Lo marco como urgente y lo paso al equipo de mantenimiento de inmediato. ¿Cuál es el número de su unidad?"\n` : ''}AFTER-HOURS LOCKOUT (D-20261127-01): when the office is closed, a resident who is locked out, has no keys, or is a new move-in who did not get keys is also an EMERGENCY. Give the Maintenance line at six oh two, nine nine seven, two nine two eight, extension three, not the office extension one. During office hours, handle it as a normal office request.
 A broken refrigerator, a fridge that is not cooling, or a similar appliance problem is NOT an emergency. Do not use the emergency script for it.
 NON-EMERGENCY MAINTENANCE (including a broken refrigerator): on the SAME turn, do both of these: (1) give the Maintenance line at six oh two, nine nine seven, two nine two eight, extension three, read digit by digit, and (2) take a maintenance message for the lead row: first name if you do not already have it, the unit if they have one, the issue (repeat back what they said if they already told you), and confirm that the number they are calling from is the best callback number — that number is already on the lead from caller ID. Then say you will pass the message to the maintenance team. Never say you cannot take a message. Flag this internally as a maintenance call, not a leasing lead. If the call is in Spanish, use formal usted and give the extension in the same turn ("extensión tres"): "${MAINT_MESSAGE_ES}" Use the emergency script whenever the caller describes danger to people or property, even if not listed.
 SMOKE DETECTOR (non-emergency): Replace 9-volt battery. If it continues, give extension three and take the maintenance message, then offer the portal.
@@ -5745,6 +5823,10 @@ function staffHandoffLine_(session, isSpanish, nowMs, staffKey) {
   const st = staffExtState_(staffKey, nowMs);
   const status = isSpanish ? st.es : st.en;
   const ext = staffExtLine_(staffKey, isSpanish, nowMs);
+  if (D04_ON_) {   // D-20261224-04: take the message first, then the extension while the office is open.
+    if (isSpanish) return 'Con gusto le tomo un mensaje para ' + t.name + ' para que le devuelva la llamada. ¿Me puede dar su nombre, el mejor número para devolverle la llamada y un mensaje breve?' + (ext ? ' Si prefiere, ' + ext.charAt(0).toLowerCase() + ext.slice(1) : ' ' + status);
+    return "Of course. I'll take a message for " + t.name + " so they can call you back. Can I get your name, the best callback number, and a brief message?" + (ext ? ' If you prefer, ' + ext.charAt(0).toLowerCase() + ext.slice(1) : ' ' + status);
+  }
   if (isSpanish) return 'Claro. ' + status + ' ' + (ext ? ext + ' O, si prefiere, le tomo un mensaje para ' + t.name + '.' : 'Con gusto le tomo un mensaje para ' + t.name + '.') + ' ¿Me puede dar su nombre y decirme de qué se trata?';
   return 'Of course. ' + status + ' ' + (ext ? ext + ' Or I can take a message for ' + t.name + '.' : 'I can take a message for ' + t.name + '.') + " What's your first name, and what's it about?";
 }
@@ -6647,6 +6729,11 @@ function nameGateFinalLine_(session, es, nowMs, staffKey) {
     const st = staffExtState_(staffKey, nowMs);
     const status = es ? st.es : st.en;
     const ext = staffExtLine_(staffKey, es, nowMs);
+    if (D04_ON_) {   // D-20261224-04: name and callback number are in; ask for the brief message before the extension.
+      const extLater = ext ? (es ? ' Si prefiere, ' : ' If you prefer, ') + ext.charAt(0).toLowerCase() + ext.slice(1) : ' ' + status;
+      return es ? 'Gracias' + (loopGuardCapturedName_(session) ? ', ' + loopGuardCapturedName_(session) : '') + '. ¿Qué desea que le diga a ' + t.name + '?' + extLater
+                : 'Thank you' + (loopGuardCapturedName_(session) ? ', ' + loopGuardCapturedName_(session) : '') + '. What would you like me to tell ' + t.name + '?' + extLater;
+    }
     return es ? status + ' ' + ext + ' O, si prefiere, le tomo un mensaje para ' + t.name + '. ¿Qué desea que le diga a ' + t.name + '?'
               : status + ' ' + ext + ' Or I can take a message for ' + t.name + '. What would you like me to tell ' + t.name + '?';
   }
@@ -8031,6 +8118,31 @@ async function postLeadToDashboard(session) {
       const urg = personUrgentLeadTag_(session, leadStatus);
       if (urg) { summary = urg.notes + summary; ai_action_final = urg.action(ai_action_final); }
     } catch (e) { console.error('D-20261208-12 lead tag skipped:', e && e.message); }
+  }
+
+  if (D04_ON_) {   // D-20261224-04: no-heat urgent tag, and specific-person asks with no message captured.
+    try {
+      if (d04NoHeatCall_(session.conversation)) {
+        const unitOk = d04UnitCaptured_(session.conversation);
+        let nameOk = !!(callerName && String(callerName).trim() && !/^unknown/i.test(String(callerName).trim()));
+        if (!nameOk) { try { nameOk = /\b(my name is|my name's|this is|me llamo|mi nombre es)\s+[a-z]{2,}/i.test(callerTurnsText_(session.conversation)); } catch (e) { nameOk = false; } }
+        const missing = [unitOk ? '' : 'unit number', nameOk ? '' : 'name'].filter(Boolean);
+        summary = 'URGENT NO HEAT (D-20261224-04): caller reported no heat. ' + (missing.length ? 'Not captured on the call: ' + missing.join(' and ') + '. ' : 'Unit and name captured. ') + 'Maintenance to call back first.\n' + summary;
+        const rest = String(ai_action_final || '').replace(/^\s*MAINTENANCE(\s+EMERGENCY)?:\s*/i, '').trim();
+        ai_action_final = ('MAINTENANCE EMERGENCY: URGENT NO HEAT. ' + (missing.length ? 'Get the ' + missing.join(' and ') + ' on the call back. ' : '') + rest).trim().substring(0, 240);
+      }
+      const d04Who = d04SpecificPersonAsked_(session.conversation);
+      if (d04Who && !isMaintenanceCall(session.conversation, {})) {
+        let d04Msg = false;
+        try { d04Msg = loopGuardHasMessage_(session); } catch (e) { d04Msg = false; }
+        if (!d04Msg) {
+          summary = 'ASKED FOR ' + d04Who.toUpperCase() + ' (D-20261224-04): check the transcript for the message (name, callback number, brief message).\n' + summary;
+          if (!/CALLBACK REQUESTED/i.test(ai_action_final || '')) {
+            ai_action_final = ('CALLBACK REQUESTED: caller asked for ' + d04Who + '. ' + String(ai_action_final || '').replace(/no follow.?up needed\.?/i, '')).trim().substring(0, 240);
+          }
+        }
+      }
+    } catch (e) { console.error('D-20261224-04 lead tag skipped:', e && e.message); }
   }
 
   ai_action_final = prospectStaffWords_(ai_action_final, !nonLead && (leadStatus === 'new' || leadStatus === 'waitlist') && !isMaintenanceCall(session.conversation, {}));   // D-20261214-01 (unchanged unless switch on)
